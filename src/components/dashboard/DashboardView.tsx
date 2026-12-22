@@ -266,9 +266,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     for (const r of dashboardRisks) {
       const inherent = calculateScore(r.severity, r.likelihood);
-      sumInherent += inherent;
       if (r.isPriority) priorityCount++;
 
+      sumInherent += inherent;
       const g = getRiskGrading(inherent);
       if (g === 'HIGH') highCount++;
       else if (g === 'MODERATE') modCount++;
