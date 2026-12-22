@@ -1,0 +1,230 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-mhkn-blue: #00529B;
+  --color-mhkn-navy: #003B73;
+  --color-mhkn-teal: #008B8B;
+  --color-mhkn-green: #009E3D;
+  --color-mhkn-canvas: #EEF6FA;
+  --color-risk-low: #16A34A;
+  --color-risk-moderate: #EAB308;
+  --color-risk-high: #DC2626;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background: linear-gradient(155deg, #EBF5FB 0%, #F3F9F8 48%, #EAF6F1 100%);
+    min-height: 100vh;
+    color: #0f172a;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Soft Ambient Mayapada Canvas */
+.bg-mhkn-ambient {
+  background: radial-gradient(circle at 12% 10%, rgba(0, 122, 194, 0.1) 0%, transparent 42%),
+    radial-gradient(circle at 88% 85%, rgba(0, 158, 61, 0.1) 0%, transparent 44%),
+    linear-gradient(150deg, #EAF4FB 0%, #F4FAF8 50%, #E7F5EF 100%);
+}
+
+/* Mayapada Brand Gradients (Blue -> Teal -> Green) */
+.bg-mayapada-gradient {
+  background-image: linear-gradient(115deg, #004A8F 0%, #0072A8 54%, #009E60 100%);
+}
+
+.bg-mayapada-gradient-soft {
+  background-image: linear-gradient(118deg, #004B87 0%, #006CA4 58%, #009955 100%);
+}
+
+.bg-mayapada-btn {
+  background-image: linear-gradient(105deg, #00529B 0%, #0077B6 58%, #009E5B 100%);
+}
+
+.bg-mayapada-btn:hover {
+  background-image: linear-gradient(105deg, #003F7A 0%, #006196 58%, #00864C 100%);
+}
+
+.text-mayapada-gradient {
+  background: linear-gradient(105deg, #00529B 0%, #007EA7 55%, #009E4D 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Custom Range Slider for Top Table Scroller */
+input[type="range"].mhkn-table-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: #dbe7f0;
+  outline: none;
+}
+
+input[type="range"].mhkn-table-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 26px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #00529B, #009E5B);
+  cursor: pointer;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+
+input[type="range"].mhkn-table-slider::-moz-range-thumb {
+  width: 26px;
+  height: 14px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #00529B, #009E5B);
+  cursor: pointer;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+}
+
+/* Refined scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #e2e8f0;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #64748b;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Hero Banner Subtle Animations (respects prefers-reduced-motion) */
+@keyframes heroSunSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes heroCloudDrift {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+}
+
+@keyframes heroStarTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes heroBirdGlide {
+  0%, 100% {
+    transform: translate(0px, 0px);
+  }
+  50% {
+    transform: translate(5px, -3px);
+  }
+}
+
+.hero-sun-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: heroSunSpin 32s linear infinite;
+}
+
+.hero-cloud-drift {
+  animation: heroCloudDrift 9s ease-in-out infinite;
+}
+
+.hero-star-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: heroStarTwinkle 3.8s ease-in-out infinite;
+}
+
+.hero-star-twinkle-delayed {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: heroStarTwinkle 4.6s ease-in-out 1.4s infinite;
+}
+
+.hero-bird-glide {
+  animation: heroBirdGlide 8.5s ease-in-out infinite;
+}
+
+.hero-building-mask {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 14%,
+    rgba(0, 0, 0, 0.55) 34%,
+    rgba(0, 0, 0, 0.92) 56%,
+    #000000 76%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    rgba(0, 0, 0, 0.08) 14%,
+    rgba(0, 0, 0, 0.55) 34%,
+    rgba(0, 0, 0, 0.92) 56%,
+    #000000 76%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-sun-spin,
+  .hero-cloud-drift,
+  .hero-star-twinkle,
+  .hero-star-twinkle-delayed,
+  .hero-bird-glide {
+    animation: none !important;
+  }
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+}

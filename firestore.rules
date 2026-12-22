@@ -1,0 +1,567 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Reusable Hardened Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 150 && key.matches('^[a-z0-9._@+\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'nafisarahmat03@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function getUserDoc() {
+      return get(userDocPath(request.auth.uid)).data;
+    }
+
+    function isAdminQr() {
+      return isBootstrappedAdmin() || (
+        hasUserDoc()
+        && getUserDoc().role == 'admin_qr'
+        && getUserDoc().active == true
+      );
+    }
+
+    function isUnitMember() {
+      return hasUserDoc()
+        && getUserDoc().role == 'unit'
+        && getUserDoc().active == true
+        && getUserDoc().unitName is string
+        && getUserDoc().unitName.size() >= 2;
+    }
+
+    function isTrialNotExpired() {
+      return !('isTrial' in getUserDoc())
+        || getUserDoc().isTrial != true
+        || !('trialEndAt' in getUserDoc())
+        || getUserDoc().trialEndAt == null
+        || request.time <= getUserDoc().trialEndAt;
+    }
+
+    function isActiveUnitUser() {
+      return isUnitMember() && isTrialNotExpired();
+    }
+
+    function canAccessUnitName(unitName) {
+      return isUnitMember() && (
+        unitName == getUserDoc().unitName ||
+        unitName.lower() == getUserDoc().unitName.lower() ||
+        (
+          'allowedUnitNames' in getUserDoc()
+          && getUserDoc().allowedUnitNames is list
+          && (
+            unitName in getUserDoc().allowedUnitNames ||
+            (unitName == 'LAB' && 'Lab' in getUserDoc().allowedUnitNames) ||
+            (unitName == 'Lab' && 'LAB' in getUserDoc().allowedUnitNames)
+          )
+        )
+      );
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap & Blueprint Synchronicity)
+    // =========================================================================
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'username', 'email', 'role',
+          'unitId', 'unitName', 'unitCode', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'username', 'email', 'role',
+          'unitId', 'unitName', 'unitCode', 'active',
+          'jobRole', 'jobLevel', 'fullJobTitle',
+          'allowedUnitIds', 'allowedUnitNames',
+          'isTrial', 'trialStartDate', 'trialEndDate', 'trialEndAt',
+          'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && !('password' in data)
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 150 && data.username.matches('^[a-z0-9._@+\\-]+$')
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 150
+        && data.role in ['admin_qr', 'unit']
+        && data.unitId is string && data.unitId.size() <= 64
+        && data.unitName is string && data.unitName.size() <= 80
+        && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 20
+        && data.active is bool
+        && (!('jobRole' in data) || (data.jobRole is string && data.jobRole.size() <= 80))
+        && (!('jobLevel' in data) || (data.jobLevel is string && data.jobLevel.size() <= 120))
+        && (!('fullJobTitle' in data) || (data.fullJobTitle is string && data.fullJobTitle.size() <= 150))
+        && (!('allowedUnitIds' in data) || (data.allowedUnitIds is list && data.allowedUnitIds.size() <= 40))
+        && (!('allowedUnitNames' in data) || (data.allowedUnitNames is list && data.allowedUnitNames.size() <= 40))
+        && (!('isTrial' in data) || data.isTrial is bool)
+        && (!('trialStartDate' in data) || (data.trialStartDate is string && data.trialStartDate.size() <= 10 && data.trialStartDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
+        && (!('trialEndDate' in data) || (data.trialEndDate is string && data.trialEndDate.size() <= 10 && data.trialEndDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
+        && (!('trialEndAt' in data) || data.trialEndAt == null || data.trialEndAt is timestamp)
+        && (!('lastLoginAt' in data) || data.lastLoginAt == null || data.lastLoginAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (
+          (data.role == 'admin_qr' && data.unitCode == 'ALL') ||
+          (data.role == 'unit' && data.unitId.size() >= 1 && data.unitName.size() >= 2)
+        );
+    }
+
+    function isValidUsernameLock(data) {
+      return data.keys().hasAll(['uid', 'username', 'unitId', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'unitId', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 150 && data.username.matches('^[a-z0-9._@+\\-]+$')
+        && data.unitId is string && data.unitId.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUnitAccountLock(data) {
+      return data.keys().hasAll(['unitId', 'unitName', 'unitCode', 'uid', 'username', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['unitId', 'unitName', 'unitCode', 'uid', 'username', 'createdAt', 'updatedAt'])
+        && data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 64 && data.unitId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.unitName is string && data.unitName.size() >= 2 && data.unitName.size() <= 80
+        && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 20 && data.unitCode.matches('^[A-Z0-9_\\-]+$')
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 150 && data.username.matches('^[a-z0-9._@+\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUnit(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'order', 'isDefault', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'order', 'isDefault', 'active', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 20 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.order is int && data.order >= 1 && data.order <= 1000
+        && data.isDefault is bool
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSemesterEval(ev) {
+      return ev is map
+        && ev.keys().hasAll(['severity', 'likelihood', 'status', 'notes'])
+        && ev.keys().hasOnly(['severity', 'likelihood', 'status', 'notes'])
+        && (ev.severity == null || (ev.severity is int && ev.severity >= 1 && ev.severity <= 5))
+        && (ev.likelihood == null || (ev.likelihood is int && ev.likelihood >= 1 && ev.likelihood <= 5))
+        && ev.status in ['Done', 'On Progress', 'Belum Dievaluasi', 'Closed']
+        && ev.notes is string && ev.notes.size() <= 500;
+    }
+
+    function isValidRisk(data) {
+      return data.keys().hasAll([
+          'id', 'year', 'riskCodeMhg', 'riskCodeUnit', 'category', 'description',
+          'impactDescription', 'reporter', 'ownerPrimary', 'ownerUnitId', 'ownerAdditional',
+          'severity', 'likelihood', 'mitigationPlan', 'dueDate', 'dueDateMonth',
+          'isPriority', 'semester1', 'semester2', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'year', 'riskCodeMhg', 'riskCodeUnit', 'category', 'description',
+          'impactDescription', 'reporter', 'ownerPrimary', 'ownerUnitId', 'ownerAdditional',
+          'severity', 'likelihood', 'mitigationPlan', 'dueDate', 'dueDateMonth',
+          'isPriority', 'originSemester', 'activeSemesters',
+          'semester1', 'semester2', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.year is int && data.year >= 2026 && data.year <= 2100
+        && data.riskCodeMhg is string && data.riskCodeMhg.size() >= 3 && data.riskCodeMhg.size() <= 40
+        && data.riskCodeUnit is string && data.riskCodeUnit.size() >= 3 && data.riskCodeUnit.size() <= 40
+        && data.category in [
+          'Operational', 'Clinical/Patient Safety', 'Strategic', 'Financial',
+          'Human Capital', 'Legal/Regulatory', 'Technology', 'Hazard'
+        ]
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 2500
+        && data.impactDescription is list && data.impactDescription.size() >= 1 && data.impactDescription.size() <= 25
+        && data.impactDescription[0] is string && data.impactDescription[0].size() <= 1000
+        && data.reporter is string && data.reporter.size() >= 2 && data.reporter.size() <= 120
+        && data.ownerPrimary is string && data.ownerPrimary.size() >= 2 && data.ownerPrimary.size() <= 80
+        && data.ownerUnitId is string && data.ownerUnitId.size() >= 1 && data.ownerUnitId.size() <= 64
+        && data.ownerAdditional is string && data.ownerAdditional.size() <= 500
+        && data.severity is int && data.severity >= 1 && data.severity <= 5
+        && data.likelihood is int && data.likelihood >= 1 && data.likelihood <= 5
+        && data.mitigationPlan is list && data.mitigationPlan.size() >= 1 && data.mitigationPlan.size() <= 30
+        && data.mitigationPlan[0] is string && data.mitigationPlan[0].size() <= 1000
+        && data.dueDate is string && data.dueDate.size() <= 20
+        && data.dueDateMonth is string && data.dueDateMonth.size() >= 2 && data.dueDateMonth.size() <= 20
+        && data.isPriority is bool
+        && (!('originSemester' in data) || data.originSemester in ['S1', 'S2'])
+        && (!('activeSemesters' in data) || data.activeSemesters in ['BOTH', 'S1_ONLY', 'S2_ONLY'])
+        && isValidSemesterEval(data.semester1)
+        && isValidSemesterEval(data.semester2)
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 && data.createdByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['scope', 'year', 'categoryCode', 'unitCode', 'lastSeq', 'updatedAt'])
+        && data.keys().hasOnly(['scope', 'year', 'categoryCode', 'unitCode', 'lastSeq', 'updatedAt'])
+        && data.scope in ['mhg', 'unit']
+        && data.year is int && data.year >= 2026 && data.year <= 2100
+        && data.categoryCode is string && data.categoryCode.size() >= 1 && data.categoryCode.size() <= 10 && data.categoryCode.matches('^[A-Z]+$')
+        && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 20 && data.unitCode.matches('^[A-Z0-9_\\-]+$')
+        && data.lastSeq is int && data.lastSeq >= 0 && data.lastSeq <= 999999
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemMeta(data) {
+      return data.keys().hasAll(['unitsInitialized', 'risksSeeded', 'seededByUid', 'updatedAt'])
+        && data.keys().hasOnly(['unitsInitialized', 'risksSeeded', 'seededByUid', 'updatedAt'])
+        && data.unitsInitialized is bool
+        && data.risksSeeded is bool
+        && data.seededByUid is string && data.seededByUid.size() >= 1 && data.seededByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSyncConfig(data) {
+      return data.keys().hasAll([
+          'gasWebAppUrl', 'spreadsheetId', 'driveFolderId', 'syncEnabled',
+          'dueWarningDays', 'lastSyncedAt', 'lastSyncStatus', 'syncHistoryCount',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'gasWebAppUrl', 'spreadsheetId', 'driveFolderId', 'syncEnabled',
+          'dueWarningDays', 'lastSyncedAt', 'lastSyncStatus', 'syncHistoryCount',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.gasWebAppUrl is string
+        && data.gasWebAppUrl.size() <= 500
+        && (data.gasWebAppUrl == '' || data.gasWebAppUrl.matches('^https://script\\.google\\.com/macros/s/[a-zA-Z0-9_\\-/]+$'))
+        && data.spreadsheetId is string && data.spreadsheetId.size() <= 160
+        && data.driveFolderId is string && data.driveFolderId.size() <= 160
+        && data.syncEnabled is bool
+        && data.dueWarningDays is int && data.dueWarningDays >= 1 && data.dueWarningDays <= 365
+        && data.lastSyncedAt is string && data.lastSyncedAt.size() <= 64
+        && data.lastSyncStatus is string && data.lastSyncStatus.size() <= 80
+        && data.syncHistoryCount is int && data.syncHistoryCount >= 0 && data.syncHistoryCount <= 999999
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreviewLog(data) {
+      return data.keys().hasAll([
+          'adminUid', 'adminEmail', 'targetUid', 'targetName',
+          'unitId', 'unitName', 'action', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'adminUid', 'adminEmail', 'targetUid', 'targetName',
+          'unitId', 'unitName', 'action', 'createdAt'
+        ])
+        && data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 && data.adminUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 150
+        && data.targetUid is string && data.targetUid.size() <= 128
+        && data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 100
+        && data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 64
+        && data.unitName is string && data.unitName.size() >= 1 && data.unitName.size() <= 80
+        && data.action in ['start', 'end', 'simulation_input']
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection 1: /users/{userId} (PII-isolated RBAC profiles)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId || isAdminQr()
+      );
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (isBootstrappedAdmin() && request.auth.uid == userId && incoming().role == 'admin_qr')
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (
+            request.auth.uid == userId
+            && existing().active == true
+            && incoming().lastLoginAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLoginAt', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdminQr();
+    }
+
+    // =========================================================================
+    // Collection 2: /usernames/{usernameKey} (Unique username lock)
+    // =========================================================================
+    match /usernames/{usernameKey} {
+      allow get: if isSignedIn() && isValidUsernameKey(usernameKey) && isAdminQr();
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameLock(incoming())
+        && incoming().username == usernameKey
+        && incoming().createdAt == request.time
+        && isAdminQr();
+      allow update: if isSignedIn()
+        && isValidUsernameKey(usernameKey)
+        && isValidUsernameLock(incoming())
+        && incoming().username == existing().username
+        && incoming().createdAt == existing().createdAt
+        && isAdminQr();
+      allow delete: if isSignedIn() && isValidUsernameKey(usernameKey) && isAdminQr();
+    }
+
+    // =========================================================================
+    // Collection 3: /unit_accounts/{unitId} (1-unit-1-account lock)
+    // =========================================================================
+    match /unit_accounts/{unitId} {
+      allow get: if isSignedIn() && isValidId(unitId) && isAdminQr();
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(unitId)
+        && isValidUnitAccountLock(incoming())
+        && incoming().unitId == unitId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow update: if isSignedIn()
+        && isValidId(unitId)
+        && isValidUnitAccountLock(incoming())
+        && incoming().unitId == existing().unitId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow delete: if isSignedIn() && isValidId(unitId) && isAdminQr();
+    }
+
+    // =========================================================================
+    // Collection 4: /units/{unitId} (Master units: 32 MHKN + custom)
+    // =========================================================================
+    match /units/{unitId} {
+      allow get: if isSignedIn() && isValidId(unitId) && (
+        isAdminQr() || isActiveUnitUser()
+      );
+      allow list: if isAdminQr() || isActiveUnitUser();
+      allow create: if isSignedIn()
+        && isValidId(unitId)
+        && isValidUnit(incoming())
+        && incoming().id == unitId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow update: if isSignedIn()
+        && isValidId(unitId)
+        && isValidUnit(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow delete: if isSignedIn() && isValidId(unitId) && isAdminQr();
+    }
+
+    // =========================================================================
+    // Collection 5: /risks/{riskId} (Unit-isolated Risk Register records)
+    // =========================================================================
+    match /risks/{riskId} {
+      allow get: if isSignedIn() && isValidId(riskId) && (
+        isAdminQr() || canAccessUnitName(existing().ownerPrimary)
+      );
+      allow list: if isAdminQr() || canAccessUnitName(resource.data.ownerPrimary);
+      allow create: if isSignedIn()
+        && isValidId(riskId)
+        && isValidRisk(incoming())
+        && incoming().dueDate.size() >= 4
+        && incoming().ownerAdditional.size() >= 1
+        && incoming().id == riskId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (isActiveUnitUser() && canAccessUnitName(incoming().ownerPrimary))
+        );
+      allow update: if isSignedIn()
+        && isValidId(riskId)
+        && isValidRisk(incoming())
+        && incoming().id == existing().id
+        && incoming().year == existing().year
+        && incoming().riskCodeMhg == existing().riskCodeMhg
+        && incoming().riskCodeUnit == existing().riskCodeUnit
+        && incoming().category == existing().category
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (
+            isActiveUnitUser()
+            && canAccessUnitName(existing().ownerPrimary)
+            && incoming().ownerPrimary == existing().ownerPrimary
+            && incoming().ownerUnitId == existing().ownerUnitId
+            && (
+              // Action 1: Edit risk details
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'description', 'impactDescription', 'reporter', 'ownerAdditional',
+                'severity', 'likelihood', 'mitigationPlan', 'dueDate',
+                'dueDateMonth', 'isPriority', 'activeSemesters', 'updatedAt'
+              ]) ||
+              // Action 2: Toggle priority star
+              incoming().diff(existing()).affectedKeys().hasOnly(['isPriority', 'updatedAt']) ||
+              // Action 2b: Toggle semester continuity (Continuing S1->S2 vs S1 Only)
+              incoming().diff(existing()).affectedKeys().hasOnly(['activeSemesters', 'updatedAt']) ||
+              // Action 3: Update Semester 1 evaluation (blocked if already Closed or S2-only new risk)
+              (existing().semester1.status != 'Closed' && incoming().diff(existing()).affectedKeys().hasOnly(['semester1', 'updatedAt'])) ||
+              // Action 4: Update Semester 2 evaluation (blocked if already Closed)
+              (existing().semester2.status != 'Closed' && incoming().diff(existing()).affectedKeys().hasOnly(['semester2', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(riskId) && (
+        isAdminQr() || (isActiveUnitUser() && canAccessUnitName(existing().ownerPrimary))
+      );
+    }
+
+    // =========================================================================
+    // Collection 6: /risk_counters/{counterId} (Atomic Risk Code counters)
+    // =========================================================================
+    match /risk_counters/{counterId} {
+      allow get: if isSignedIn() && isValidId(counterId) && (
+        isAdminQr() || (
+          isActiveUnitUser() && (
+            counterId.matches('^mhg_20[2-9][0-9]_[A-Z]+$') ||
+            counterId.matches('^unit_20[2-9][0-9]_[A-Z0-9_\\-]+_[A-Z]+$')
+          )
+        )
+      );
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(counterId)
+        && isValidCounter(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (
+            isActiveUnitUser()
+            && incoming().lastSeq == 1
+            && (
+              (incoming().scope == 'mhg' && incoming().unitCode == 'MHG') ||
+              (incoming().scope == 'unit' && incoming().unitCode == getUserDoc().unitCode)
+            )
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(counterId)
+        && isValidCounter(incoming())
+        && incoming().scope == existing().scope
+        && incoming().year == existing().year
+        && incoming().categoryCode == existing().categoryCode
+        && incoming().unitCode == existing().unitCode
+        && incoming().updatedAt == request.time
+        && (
+          isAdminQr() ||
+          (
+            isActiveUnitUser()
+            && incoming().lastSeq == existing().lastSeq + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'updatedAt'])
+            && (
+              existing().scope == 'mhg' ||
+              existing().unitCode == getUserDoc().unitCode
+            )
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(counterId) && isAdminQr();
+    }
+
+    // =========================================================================
+    // Collection 7: /system_meta/{docId} (Admin QR initialization sentinel)
+    // =========================================================================
+    match /system_meta/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && isAdminQr();
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidSystemMeta(incoming())
+        && incoming().seededByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && isValidSystemMeta(incoming())
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 8: /sync_config/{configId} (Admin QR Google Sheets / GAS Sync)
+    // =========================================================================
+    match /sync_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId) && isAdminQr();
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(configId)
+        && isValidSyncConfig(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow update: if isSignedIn()
+        && isValidId(configId)
+        && isValidSyncConfig(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdminQr();
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 9: /preview_logs/{logId} (Immutable Admin Preview Audit Logs)
+    // =========================================================================
+    match /preview_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdminQr();
+      allow list: if isAdminQr();
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidPreviewLog(incoming())
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdminQr();
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

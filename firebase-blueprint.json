@@ -1,0 +1,532 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user profile and RBAC assignment for Risk Register MHKN. Never stores plaintext passwords.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication UID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Full display name of the user"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[a-z0-9._@+\\-]+$",
+          "description": "Unique lowercase username (synchronized with employee email)"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 150,
+          "description": "Email address used for Firebase Authentication"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin_qr", "unit"],
+          "description": "RBAC role: admin_qr (All Access) or unit (Unit-isolated)"
+        },
+        "unitId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Assigned unit document ID, empty string for admin_qr"
+        },
+        "unitName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Assigned unit exact name, empty string for admin_qr"
+        },
+        "unitCode": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Assigned unit code, or ALL for admin_qr"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the account is enabled"
+        },
+        "jobRole": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Selected position label (Kepala Divisi, Kepala Departemen, Kepala Unit, Staff Pelaksana / Penanggung Jawab)"
+        },
+        "jobLevel": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Authority level description"
+        },
+        "fullJobTitle": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Auto-filled and manually editable full job title"
+        },
+        "allowedUnitIds": {
+          "type": "array",
+          "description": "List of accessible unit document IDs assigned to this account"
+        },
+        "allowedUnitNames": {
+          "type": "array",
+          "description": "List of accessible exact unit names assigned to this account"
+        },
+        "isTrial": {
+          "type": "boolean",
+          "description": "Whether this account is governed by a trial period"
+        },
+        "trialStartDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$",
+          "description": "Trial activation date in YYYY-MM-DD (WIB)"
+        },
+        "trialEndDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$",
+          "description": "Trial expiration date in YYYY-MM-DD (WIB)"
+        },
+        "trialEndAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-comparable trial expiration timestamp (end of trialEndDate WIB)"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the user's most recent successful sign-in"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "username",
+        "email",
+        "role",
+        "unitId",
+        "unitName",
+        "unitCode",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameLock": {
+      "title": "UsernameLock",
+      "description": "Uniqueness reservation index for usernames without exposing PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[a-z0-9._@+\\-]+$"
+        },
+        "unitId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "unitId", "createdAt"]
+    },
+    "UnitAccountLock": {
+      "title": "UnitAccountLock",
+      "description": "Strict 1-unit-1-account uniqueness constraint document keyed by unitId.",
+      "type": "object",
+      "properties": {
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "unitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150,
+          "pattern": "^[a-z0-9._@+\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["unitId", "unitName", "unitCode", "uid", "username", "createdAt", "updatedAt"]
+    },
+    "HospitalUnit": {
+      "title": "HospitalUnit",
+      "description": "Hospital unit master record (includes all 32 preserved MHKN units plus newly added units).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "order": {
+          "type": "number"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "code", "name", "order", "isDefault", "active", "createdAt", "updatedAt"]
+    },
+    "RiskRecord": {
+      "title": "RiskRecord",
+      "description": "Individual Risk Register entry for Mayapada Hospital Kuningan (2026 & 2027).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "year": {
+          "type": "number",
+          "minimum": 2026,
+          "maximum": 2100,
+          "description": "Dynamic Risk Register year starting from 2026"
+        },
+        "riskCodeMhg": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "riskCodeUnit": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Operational",
+            "Clinical/Patient Safety",
+            "Strategic",
+            "Financial",
+            "Human Capital",
+            "Legal/Regulatory",
+            "Technology",
+            "Hazard"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 2500
+        },
+        "impactDescription": {
+          "type": "array",
+          "description": "1 to 25 impact statements (supports multi-level numbering)"
+        },
+        "reporter": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "ownerPrimary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "ownerUnitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "ownerAdditional": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "severity": {
+          "type": "number"
+        },
+        "likelihood": {
+          "type": "number"
+        },
+        "mitigationPlan": {
+          "type": "array",
+          "description": "1 to 30 mitigation steps (supports multi-level numbering)"
+        },
+        "dueDate": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dueDateMonth": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20
+        },
+        "isPriority": {
+          "type": "boolean"
+        },
+        "originSemester": {
+          "type": "string",
+          "enum": ["S1", "S2"],
+          "description": "Semester where the risk was first identified (defaults to S1 for legacy entries)"
+        },
+        "activeSemesters": {
+          "type": "string",
+          "enum": ["BOTH", "S1_ONLY", "S2_ONLY"],
+          "description": "Which semester periods this risk participates in"
+        },
+        "semester1": {
+          "type": "object",
+          "description": "Semester 1 residual evaluation"
+        },
+        "semester2": {
+          "type": "object",
+          "description": "Semester 2 residual evaluation"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "year",
+        "riskCodeMhg",
+        "riskCodeUnit",
+        "category",
+        "description",
+        "impactDescription",
+        "reporter",
+        "ownerPrimary",
+        "ownerUnitId",
+        "ownerAdditional",
+        "severity",
+        "likelihood",
+        "mitigationPlan",
+        "dueDate",
+        "dueDateMonth",
+        "isPriority",
+        "semester1",
+        "semester2",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RiskCounter": {
+      "title": "RiskCounter",
+      "description": "Monotonic atomic counter for generating unique MHG and Unit Risk Codes.",
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["mhg", "unit"]
+        },
+        "year": {
+          "type": "number",
+          "minimum": 2026,
+          "maximum": 2100
+        },
+        "categoryCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "pattern": "^[A-Z]+$"
+        },
+        "unitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "lastSeq": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["scope", "year", "categoryCode", "unitCode", "lastSeq", "updatedAt"]
+    },
+    "SystemMeta": {
+      "title": "SystemMeta",
+      "description": "Initialization sentinel tracking one-time default unit and sample data setup.",
+      "type": "object",
+      "properties": {
+        "unitsInitialized": {
+          "type": "boolean"
+        },
+        "risksSeeded": {
+          "type": "boolean"
+        },
+        "seededByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["unitsInitialized", "risksSeeded", "seededByUid", "updatedAt"]
+    },
+    "PreviewLog": {
+      "title": "PreviewLog",
+      "description": "Immutable audit record of Administrator Preview Unit sessions.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 150
+        },
+        "targetUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "targetName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "unitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "unitName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "enum": ["start", "end", "simulation_input"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminUid", "adminEmail", "targetUid", "targetName", "unitId", "unitName", "action", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "PII-isolated user profiles and RBAC role/unit assignments."
+    },
+    "/usernames/{usernameKey}": {
+      "schema": { "$ref": "#/entities/UsernameLock" },
+      "description": "Unique username reservation index (Admin QR managed)."
+    },
+    "/unit_accounts/{unitId}": {
+      "schema": { "$ref": "#/entities/UnitAccountLock" },
+      "description": "Enforces strict 1-unit-1-account uniqueness constraint."
+    },
+    "/units/{unitId}": {
+      "schema": { "$ref": "#/entities/HospitalUnit" },
+      "description": "Master list of hospital units (32 preserved MHKN units + custom units)."
+    },
+    "/risks/{riskId}": {
+      "schema": { "$ref": "#/entities/RiskRecord" },
+      "description": "Unit-isolated Risk Register entries for 2026 and 2027."
+    },
+    "/risk_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/RiskCounter" },
+      "description": "Atomic sequence counters for MHG and Unit Risk Codes."
+    },
+    "/system_meta/{docId}": {
+      "schema": { "$ref": "#/entities/SystemMeta" },
+      "description": "System initialization sentinel managed by Admin QR."
+    },
+    "/preview_logs/{logId}": {
+      "schema": { "$ref": "#/entities/PreviewLog" },
+      "description": "Immutable audit logs for Administrator Preview Unit sessions."
+    }
+  }
+}

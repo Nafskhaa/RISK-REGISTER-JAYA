@@ -1,0 +1,8 @@
+{
+  "name": "Risk Register MHKN",
+  "description": "Dashboard Manajemen Risiko Rumah Sakit — Mayapada Hospital Kuningan periode Tahun 2026 dan 2027.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
