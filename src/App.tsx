@@ -356,7 +356,7 @@ export default function App() {
   );
 
   const handleAddYear = (year: number) => {
-    if (!Number.isInteger(year) || year < 2026 || year > 2100) return;
+    if (!Number.isInteger(year) || year < 2026 || year > 2099) return;
     setExtraYears((prev) => {
       if (prev.includes(year)) return prev;
       const next = [...prev, year].sort((a, b) => a - b);
@@ -808,7 +808,7 @@ export default function App() {
         selectedYear={selectedYear}
         onSelectYear={setSelectedYear}
         availableYears={availableYears}
-        onAddYear={authUser.role === 'admin_qr' && !isInPreview ? handleAddYear : undefined}
+        onAddYear={!isInPreview ? handleAddYear : undefined}
         selectedUnit={effectiveUnit}
         onSelectUnit={(unit) => {
           if (authUser.role === 'admin_qr' && !isInPreview) {

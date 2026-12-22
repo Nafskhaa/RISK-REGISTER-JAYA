@@ -295,7 +295,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Calendar className="h-3.5 w-3.5 text-[#00529B]" />
               <span>Periode</span>
             </span>
-            {isAdmin && onAddYear && (
+            {onAddYear && (
               <button
                 type="button"
                 onClick={() => {

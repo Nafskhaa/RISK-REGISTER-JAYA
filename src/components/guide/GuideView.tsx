@@ -37,6 +37,128 @@ const LIKELIHOOD_LABELS = [
   { val: 5, label: 'L:5' },
 ];
 
+const SEVERITY_SCALE = [
+  {
+    level: 1,
+    title: '1 - Very Low (Tidak Signifikan)',
+    description:
+      'Potensi ketidakpatuhan. (Tidak ada cedera atau hanya P3K; tidak mengganggu layanan; kerugian minimal).',
+    badgeClass: 'bg-green-100 text-green-800 border-green-200',
+  },
+  {
+    level: 2,
+    title: '2 - Minor (Ringan)',
+    description:
+      'Ketidakpatuhan kecil secara terpisah tanpa dampak pada proses lain. Tidak ada kerusakan, tidak ada kehilangan citra.',
+    badgeClass: 'bg-lime-100 text-lime-800 border-lime-200',
+  },
+  {
+    level: 3,
+    title: '3 - Moderate (Sedang)',
+    description:
+      'Ketidakpatuhan yang berdampak pada operasi departemen, gangguan layanan dalam waktu singkat, dapat dikelola secara internal.',
+    badgeClass: 'bg-yellow-100 text-yellow-900 border-yellow-300',
+  },
+  {
+    level: 4,
+    title: '4 - Significant (Berat)',
+    description:
+      'Ketidakpatuhan besar dengan dampak manajemen dan keuangan yang serius tetapi dikelola secara internal, cedera, kerusakan, keuangan, reputasi, gangguan layanan.',
+    badgeClass: 'bg-orange-100 text-orange-800 border-orange-200',
+  },
+  {
+    level: 5,
+    title: '5 - Very High / Catastrophic (Sangat Berat / Katastropik)',
+    description:
+      'Ketidakpatuhan berat yang berdampak serius pada organisasi, melibatkan kerugian finansial besar, kematian, kerusakan, penghentian layanan.',
+    badgeClass: 'bg-red-100 text-red-800 border-red-200',
+  },
+];
+
+const LIKELIHOOD_SCALE = [
+  {
+    level: 1,
+    title: '1 - Very Low (Sangat Jarang)',
+    description: 'Potensi terjadinya.',
+    badgeClass: 'bg-green-100 text-green-800 border-green-200',
+  },
+  {
+    level: 2,
+    title: '2 - Low (Jarang)',
+    description: 'Kemungkinan terjadinya dalam kurun waktu >10 tahun.',
+    badgeClass: 'bg-lime-100 text-lime-800 border-lime-200',
+  },
+  {
+    level: 3,
+    title: '3 - Medium (Kadang-kadang)',
+    description: 'Riwayat/kemungkinan terjadinya dalam jangka waktu <10 tahun.',
+    badgeClass: 'bg-yellow-100 text-yellow-900 border-yellow-300',
+  },
+  {
+    level: 4,
+    title: '4 - High (Sering)',
+    description: 'Catatan kejadian <5 tahun.',
+    badgeClass: 'bg-orange-100 text-orange-800 border-orange-200',
+  },
+  {
+    level: 5,
+    title: '5 - Very High (Hampir Pasti)',
+    description: 'Sering terjadi <1 tahun.',
+    badgeClass: 'bg-red-100 text-red-800 border-red-200',
+  },
+];
+
+const ERM_RISK_DOMAINS = [
+  {
+    id: 1,
+    name: 'Operational',
+    description:
+      'Risiko yang diakibatkan oleh tidak memadai atau gagalnya proses internal, orang, atau sistem yang mempengaruhi operasi bisnis layanan kesehatan yang aman, tepat waktu, efektif, efisien, dan berpusat pada pasien. Termasuk manajemen kejadian buruk, kredensial dan penempatan staf, dokumentasi, rantai komando, dan penyimpangan dari praktik.',
+  },
+  {
+    id: 2,
+    name: 'Clinical/Patient Safety',
+    description:
+      'Risiko yang terkait dengan pemberian layanan kepada penghuni, pasien, dan pelanggan layanan kesehatan lainnya. Meliputi kegagalan mengikuti praktik berbasis bukti, kesalahan pengobatan, kondisi yang didapat di rumah sakit (HAC), kejadian keselamatan serius (SSE), dan lain-lain.',
+  },
+  {
+    id: 3,
+    name: 'Strategic',
+    description:
+      'Risiko terkait fokus dan arah organisasi, merek, reputasi, persaingan, kegagalan beradaptasi terhadap perubahan zaman, reformasi kesehatan, atau prioritas pelanggan. Termasuk kemitraan, konflik kepentingan, pemasaran/penjualan, hubungan media, merger/akuisisi, afiliasi, administrasi kontrak, dan periklanan.',
+  },
+  {
+    id: 4,
+    name: 'Financial',
+    description:
+      'Keputusan yang mempengaruhi keberlanjutan keuangan organisasi, akses modal, atau peringkat keuangan. Meliputi biaya malpraktik, litigasi, asuransi, struktur permodalan, fluktuasi kredit/suku bunga, nilai tukar, pertumbuhan fasilitas, kepatuhan perusahaan, piutang, kontrak kapitasi, dan penagihan.',
+  },
+  {
+    id: 5,
+    name: 'Human Capital',
+    description:
+      'Risiko terkait tenaga kerja organisasi, termasuk seleksi karyawan, retensi, pergantian, penempatan staf, ketidakhadiran, cedera kerja (kompensasi pekerja), jadwal dan kelelahan kerja, produktivitas, kompensasi, serta perekrutan/retensi/pemberhentian staf medis dan sekutunya.',
+  },
+  {
+    id: 6,
+    name: 'Legal/Regulatory',
+    description:
+      'Kegagalan mengidentifikasi, mengelola, dan memantau mandat hukum, peraturan, dan undang-undang. Terkait penipuan dan penyalahgunaan, lisensi, akreditasi, tanggung jawab produk, tanggung jawab manajemen, ketentuan partisipasi dan cakupan layanan, serta kekayaan intelektual.',
+  },
+  {
+    id: 7,
+    name: 'Technology',
+    description:
+      'Risiko terkait mesin, perangkat keras, peralatan, perangkat, perkakas, serta teknik, sistem, dan metode organisasi untuk diagnosis/pengobatan klinis, pelatihan, penyimpanan informasi, dan pelestarian aset. Termasuk RMIS, Catatan Kesehatan Elektronik (EHR), jejaring sosial, dan tanggung jawab dunia maya.',
+  },
+  {
+    id: 8,
+    name: 'Hazard',
+    description:
+      'Risiko terkait bahaya fisik, keselamatan fasilitas, bencana, lingkungan, maupun gangguan operasional eksternal/internal yang mengancam keselamatan pasien, staf, dan aset rumah sakit.',
+  },
+];
+
 export const GuideView: React.FC<GuideViewProps> = ({
   allRisks,
   units,
@@ -340,6 +462,71 @@ export const GuideView: React.FC<GuideViewProps> = ({
         </div>
       </section>
 
+      {/* Severity & Likelihood Reference Scales */}
+      <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3.5">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              SKALA SEVERITY (TINGKAT KEPARAHAN DAMPAK 1–5)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Acuan penilaian tingkat keparahan dampak risiko sesuai standar manajemen risiko rumah sakit.
+            </p>
+          </div>
+          <div className="space-y-2.5">
+            {SEVERITY_SCALE.map((item) => (
+              <div
+                key={item.level}
+                className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 flex items-start gap-3"
+              >
+                <span
+                  className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold ${item.badgeClass}`}
+                >
+                  {item.level}
+                </span>
+                <div className="min-w-0 text-xs">
+                  <div className="font-bold text-slate-900">{item.title}</div>
+                  <p className="mt-0.5 text-slate-600 leading-relaxed">{item.description}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-3.5">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">
+              SKALA LIKELIHOOD (TINGKAT KEMUNGKINAN KEJADIAN 1–5)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Acuan kriteria frekuensi kemungkinan terjadinya risiko di rumah sakit.
+            </p>
+          </div>
+          <div className="space-y-2.5">
+            {LIKELIHOOD_SCALE.map((item) => (
+              <div
+                key={item.level}
+                className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 flex items-start gap-3"
+              >
+                <span
+                  className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-mono text-xs font-bold ${item.badgeClass}`}
+                >
+                  {item.level}
+                </span>
+                <div className="min-w-0 text-xs">
+                  <div className="font-bold text-slate-900">{item.title}</div>
+                  <p className="mt-0.5 text-slate-600 leading-relaxed">{item.description}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="rounded-xl bg-sky-50/60 border border-[#00529B]/15 px-3.5 py-2.5 text-[11px] text-slate-600 italic leading-relaxed">
+            Catatan: Riwayat sebelumnya, observasi, pengalaman, potensi risiko, jenis fungsi, dan
+            tingkat keparahan (severity) juga dapat dipertimbangkan.
+          </p>
+        </div>
+      </section>
+
       {/* Section 3: 8 Risk Categories */}
       <section className="rounded-2xl bg-white shadow-sm border border-slate-200/80 overflow-hidden">
         <div className="p-4 border-b border-slate-200">
@@ -379,6 +566,32 @@ export const GuideView: React.FC<GuideViewProps> = ({
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      {/* ERM Risk Domains */}
+      <section className="rounded-2xl bg-white shadow-sm border border-slate-200/80 overflow-hidden">
+        <div className="p-4 border-b border-slate-200">
+          <h2 className="text-sm font-bold text-slate-900">ERM RISK DOMAINS</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Penjelasan ruang lingkup 8 domain risiko Enterprise Risk Management (ERM) rumah sakit.
+          </p>
+        </div>
+        <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+          {ERM_RISK_DOMAINS.map((domain) => (
+            <div
+              key={domain.id}
+              className="rounded-xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-1.5 text-xs"
+            >
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white border border-slate-200 font-mono text-[11px] font-bold text-[#00529B]">
+                  {domain.id}
+                </span>
+                <h3 className="font-bold text-slate-900">{domain.name}</h3>
+              </div>
+              <p className="text-slate-600 leading-relaxed">{domain.description}</p>
+            </div>
+          ))}
         </div>
       </section>
 
