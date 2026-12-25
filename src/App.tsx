@@ -88,6 +88,10 @@ import {
   NotificationCategoryKey,
   computeRiskNotifications,
 } from './utils/riskNotifications';
+import {
+  cancelPendingLoginSound,
+  consumeAndPlayLoginSound,
+} from './utils/loginSound';
 
 const SIDEBAR_STORAGE_KEY = 'mhkn_sidebar_collapsed';
 const EXTRA_YEARS_STORAGE_KEY = 'mhkn_extra_years';
@@ -228,6 +232,7 @@ export default function App() {
 
         setAuthError(null);
         setAuthUser(profile);
+        consumeAndPlayLoginSound();
         const unitAssigned =
           profile.role === 'unit'
             ? Array.from(
@@ -247,6 +252,7 @@ export default function App() {
         setActivePage('dashboard');
       } catch (err) {
         if (!active) return;
+        cancelPendingLoginSound();
         const msg = formatFriendlyError(err);
         setAuthError(msg);
         setAuthUser(null);

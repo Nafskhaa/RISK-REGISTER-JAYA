@@ -19,6 +19,7 @@ import {
   requestPasswordReset,
 } from '../../services/firestoreService';
 import { formatFriendlyError } from '../../utils/firestoreErrors';
+import { cancelPendingLoginSound, primeLoginSound } from '../../utils/loginSound';
 
 const MAYAPADA_LOGO_URL = '/assets/aistudio/LOGO_684a4f40_684a4f40.png';
 
@@ -62,9 +63,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
 
     setLoadingEmail(true);
+    primeLoginSound();
     try {
       await loginWithEmailPassword(email, password);
     } catch (err) {
+      cancelPendingLoginSound();
       setError(formatFriendlyError(err, 'Gagal masuk dengan username/email dan kata sandi.'));
     } finally {
       setLoadingEmail(false);
@@ -76,9 +79,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setSuccessMsg(null);
     onClearExternalError?.();
     setLoadingGoogle(true);
+    primeLoginSound();
     try {
       await loginWithGooglePopup();
     } catch (err) {
+      cancelPendingLoginSound();
       setError(formatFriendlyError(err, 'Gagal masuk menggunakan akun Google.'));
     } finally {
       setLoadingGoogle(false);
