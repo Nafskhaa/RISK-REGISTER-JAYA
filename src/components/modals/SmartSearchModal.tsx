@@ -3,10 +3,9 @@ import { Search, X } from 'lucide-react';
 import {
   RiskItem,
   RiskYear,
-  calculateScore,
   formatOwnerAdditionalUnitsOnly,
-  getRiskGrading,
   isNewSemester2Risk,
+  resolveEffectiveRiskGrading,
 } from '../../types/risk';
 import { stripFormattingForSearch } from '../../utils/richList';
 import { GradingBadge } from '../ui/RiskBadges';
@@ -50,7 +49,10 @@ export const SmartSearchModal: React.FC<SmartSearchModalProps> = ({
           stripFormattingForSearch(r.mitigationPlan.join(' ')),
           r.reporter,
           isNewSemester2Risk(r) ? 'new risk semester 2 sem 2 baru' : 'semester 1',
-          getRiskGrading(calculateScore(r.severity, r.likelihood)),
+          (() => {
+            const eff = resolveEffectiveRiskGrading(r, 'ALL');
+            return eff.isNa ? 'belum dinilai' : eff.grading;
+          })(),
         ]
           .join(' ')
           .toLowerCase();
@@ -104,8 +106,7 @@ export const SmartSearchModal: React.FC<SmartSearchModalProps> = ({
 
         <div className="max-h-[380px] overflow-y-auto divide-y divide-slate-100">
           {results.map((risk) => {
-            const score = calculateScore(risk.severity, risk.likelihood);
-            const grading = getRiskGrading(score);
+            const eff = resolveEffectiveRiskGrading(risk, 'ALL');
             const isNewS2 = isNewSemester2Risk(risk);
             return (
               <button
@@ -137,10 +138,16 @@ export const SmartSearchModal: React.FC<SmartSearchModalProps> = ({
                   </div>
                 </div>
                 <div className="shrink-0 flex items-center gap-2">
-                  <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
-                    {score}
-                  </span>
-                  <GradingBadge grading={grading} />
+                  {eff.isNa ? (
+                    <span className="font-mono text-xs font-semibold text-slate-400">N/A</span>
+                  ) : (
+                    <>
+                      <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
+                        {eff.score}
+                      </span>
+                      <GradingBadge grading={eff.grading} />
+                    </>
+                  )}
                 </div>
               </button>
             );

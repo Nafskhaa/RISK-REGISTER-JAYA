@@ -11,8 +11,6 @@ import {
   ChevronRight,
   Building2,
   Calendar,
-  BookOpenCheck,
-  CheckCircle2,
   Info,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -20,9 +18,11 @@ import {
   RISK_CATEGORIES,
   RiskItem,
   RiskYear,
+  compareRiskCodeStrings,
   getAvailableRiskYears,
   getRiskActiveSemesters,
   getRiskOriginSemester,
+  isVisibleInSemester,
 } from '../../types/risk';
 import { RichListRenderer } from '../ui/RichListRenderer';
 import { stripFormattingForSearch } from '../../utils/richList';
@@ -67,6 +67,7 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
   onToast,
 }) => {
   const [yearMode, setYearMode] = useState<'ALL' | number>(selectedYear);
+  const [semesterFilter, setSemesterFilter] = useState<'ALL' | 'S1' | 'S2'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [showConflictsOnly, setShowConflictsOnly] = useState(false);
@@ -79,11 +80,14 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
 
   const availableYears = useMemo(() => getAvailableRiskYears(allRisks), [allRisks]);
 
-  // Filter raw risks by chosen year (live from /risks — NO separate DB)
+  // Filter raw risks by chosen year & semester (live from /risks — NO separate DB)
   const yearScopedRisks = useMemo(() => {
-    if (yearMode === 'ALL') return allRisks;
-    return allRisks.filter((r) => r.year === yearMode);
-  }, [allRisks, yearMode]);
+    return allRisks.filter((r) => {
+      if (yearMode !== 'ALL' && r.year !== yearMode) return false;
+      if (semesterFilter !== 'ALL' && !isVisibleInSemester(r, semesterFilter)) return false;
+      return true;
+    });
+  }, [allRisks, yearMode, semesterFilter]);
 
   // Deduplicate exact (riskCodeMhg + description + category) and detect code conflicts
   const { entries, conflicts, rawCount } = useMemo(() => {
@@ -165,9 +169,7 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
         }
       }
     }
-    builtConflicts.sort((a, b) =>
-      a.riskCodeMhg.localeCompare(b.riskCodeMhg, undefined, { numeric: true })
-    );
+    builtConflicts.sort((a, b) => compareRiskCodeStrings(a.riskCodeMhg, b.riskCodeMhg, 'asc'));
 
     return {
       entries: builtEntries,
@@ -187,11 +189,15 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
     });
 
     list.sort((a, b) => {
-      const av = sortField === 'riskCodeMhg' ? a.riskCodeMhg : a.category;
-      const bv = sortField === 'riskCodeMhg' ? b.riskCodeMhg : b.category;
-      const cmp = av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' });
+      if (sortField === 'riskCodeMhg') {
+        return compareRiskCodeStrings(a.riskCodeMhg, b.riskCodeMhg, sortDir);
+      }
+      const cmp = a.category.localeCompare(b.category, undefined, {
+        numeric: true,
+        sensitivity: 'base',
+      });
       if (cmp !== 0) return sortDir === 'asc' ? cmp : -cmp;
-      return a.riskCodeMhg.localeCompare(b.riskCodeMhg, undefined, { numeric: true });
+      return compareRiskCodeStrings(a.riskCodeMhg, b.riskCodeMhg, 'asc');
     });
 
     return list;
@@ -204,7 +210,6 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
     return filteredAndSorted.slice(start, start + pageSize);
   }, [filteredAndSorted, currentPage, pageSize]);
 
-  const dedupSavedCount = Math.max(0, rawCount - entries.length);
   const titleYearLabel = yearMode === 'ALL' ? 'SEMUA TAHUN' : String(yearMode);
 
   const toggleSort = (field: SortField) => {
@@ -249,26 +254,17 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Admin-Only Control & Summary Header */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#00529B]/10 border border-[#00529B]/20 px-2.5 py-0.5 text-[11px] font-bold text-[#00529B]">
-                <BookOpenCheck className="h-3.5 w-3.5" />
-                <span>KHUSUS ADMIN QR (ALL ACCESS)</span>
-              </span>
-              <span className="text-[11px] font-medium text-emerald-700 inline-flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Tersinkronisasi langsung dengan Risk All Assessment (Firebase)
-              </span>
-            </div>
-            <h1 className="text-lg font-bold text-slate-900">
-              Kamus Register Risiko (Risk Register Dictionary)
+      {/* Compact Header & Filter Bar (langsung ke tabel Kamus Register) */}
+      <div className="rounded-2xl bg-mhkn-page-banner p-4 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
+              Kamus Register Risiko {yearMode === 'ALL' ? '— Semua Tahun' : `— ${yearMode}`}
             </h1>
-            <p className="text-xs text-slate-500">
-              Master referensi risiko seluruh unit MHKN yang dikompilasi otomatis dari data live
-              Risk All Assessment. Tidak menggunakan database terpisah.
+            <p className="text-xs text-sky-100/95 mt-0.5 tabular-nums">
+              <strong className="text-white font-semibold">{filteredAndSorted.length}</strong> entri master dari{' '}
+              <strong className="text-white font-semibold">{rawCount}</strong> data Risk Assessment · Klik
+              baris untuk detail sumber unit &amp; semester.
             </p>
           </div>
 
@@ -277,9 +273,9 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
               <button
                 type="button"
                 onClick={() => setConflictModalOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-2 text-xs font-bold text-amber-950 shadow-xs hover:bg-amber-200 transition-colors"
               >
-                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                <AlertTriangle className="h-4 w-4 text-amber-700" />
                 <span>{conflicts.length} Konflik Kode</span>
               </button>
             )}
@@ -287,62 +283,18 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
             <button
               type="button"
               onClick={handleExportMasterExcel}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2 text-xs font-semibold text-white shadow-xs whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#008A48] to-[#00A658] hover:from-[#00783E] hover:to-[#00934D] border border-white/40 px-4 py-2 text-xs font-bold text-white shadow-[0_6px_16px_rgba(4,24,60,0.28)] hover:-translate-y-0.5 transition-all whitespace-nowrap"
             >
               <FileSpreadsheet className="h-4 w-4" />
-              <span>Ekspor Excel Master</span>
+              <span>Ekspor Excel</span>
             </button>
           </div>
         </div>
 
-        {/* Metrics & Filters */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          <div className="rounded-xl bg-sky-50/70 border border-sky-200/80 px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-slate-600">Total Master Unik</div>
-            <div className="mt-0.5 font-mono text-xl font-extrabold text-[#00529B] tabular-nums">
-              {entries.length}
-            </div>
-          </div>
-          <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-slate-600">Sumber Risk Assessment</div>
-            <div className="mt-0.5 font-mono text-xl font-extrabold text-slate-800 tabular-nums">
-              {rawCount}
-            </div>
-          </div>
-          <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 px-3.5 py-2.5">
-            <div className="text-[11px] font-medium text-emerald-800">Duplikat Disatukan</div>
-            <div className="mt-0.5 font-mono text-xl font-extrabold text-[#009E60] tabular-nums">
-              {dedupSavedCount}
-            </div>
-          </div>
-          <div
-            className={`rounded-xl border px-3.5 py-2.5 ${
-              conflicts.length > 0
-                ? 'bg-amber-50 border-amber-300'
-                : 'bg-slate-50 border-slate-200/80'
-            }`}
-          >
-            <div
-              className={`text-[11px] font-medium ${
-                conflicts.length > 0 ? 'text-amber-900' : 'text-slate-600'
-              }`}
-            >
-              Perlu Tinjauan Konflik
-            </div>
-            <div
-              className={`mt-0.5 font-mono text-xl font-extrabold tabular-nums ${
-                conflicts.length > 0 ? 'text-amber-700' : 'text-slate-700'
-              }`}
-            >
-              {conflicts.length}
-            </div>
-          </div>
-        </div>
-
-        {/* Search + Year + Category Filter Bar */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 pt-2 border-t border-slate-100">
-          <div className="md:col-span-5 relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+        {/* Search + Year + Semester + Category + Sort Controls */}
+        <div className="flex flex-wrap items-center gap-2.5 pt-3 border-t border-white/20">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
             <input
               type="text"
               value={searchQuery}
@@ -351,132 +303,135 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
                 setPage(1);
               }}
               placeholder="Cari Risk Code MHG, deskripsi risiko, atau unit..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0066B2] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-white/80 bg-white pl-9 pr-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
             />
           </div>
 
-          <div className="md:col-span-2">
-            <select
-              value={yearMode}
+          <select
+            value={yearMode}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === 'ALL') {
+                setYearMode('ALL');
+              } else {
+                const y = Number(v);
+                setYearMode(y);
+                onSelectYear(y);
+              }
+              setPage(1);
+            }}
+            aria-label="Filter Tahun Kamus"
+            className="rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+          >
+            <option value="ALL">Semua Tahun</option>
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                Tahun {y}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={semesterFilter}
+            onChange={(e) => {
+              setSemesterFilter(e.target.value as 'ALL' | 'S1' | 'S2');
+              setPage(1);
+            }}
+            aria-label="Filter Semester Kamus"
+            className="rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+          >
+            <option value="ALL">Semua Semester</option>
+            <option value="S1">Semester 1</option>
+            <option value="S2">Semester 2</option>
+          </select>
+
+          <select
+            value={categoryFilter}
+            onChange={(e) => {
+              setCategoryFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter Kategori Risiko"
+            className="rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+          >
+            <option value="ALL">Semua Kategori</option>
+            {RISK_CATEGORIES.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={`${sortField}:${sortDir}`}
+            onChange={(e) => {
+              const [field, dir] = e.target.value.split(':') as [SortField, SortDir];
+              setSortField(field);
+              setSortDir(dir);
+              setPage(1);
+            }}
+            aria-label="Urutkan Kamus Register"
+            className="rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+          >
+            <option value="riskCodeMhg:asc">Kode A–Z (001→...)</option>
+            <option value="riskCodeMhg:desc">Kode Z–A (...→001)</option>
+            <option value="category:asc">Kategori A–Z</option>
+            <option value="category:desc">Kategori Z–A</option>
+          </select>
+
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-white cursor-pointer select-none px-1">
+            <input
+              type="checkbox"
+              checked={showConflictsOnly}
               onChange={(e) => {
-                const v = e.target.value;
-                if (v === 'ALL') {
-                  setYearMode('ALL');
-                } else {
-                  const y = Number(v);
-                  setYearMode(y);
-                  onSelectYear(y);
-                }
+                setShowConflictsOnly(e.target.checked);
                 setPage(1);
               }}
-              aria-label="Filter Tahun Kamus"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#0066B2] focus:bg-white focus:outline-none"
-            >
-              <option value="ALL">Semua Tahun</option>
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  Tahun {y}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-3">
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setPage(1);
-              }}
-              aria-label="Filter Kategori Risiko"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 focus:border-[#0066B2] focus:bg-white focus:outline-none"
-            >
-              <option value="ALL">Semua Kategori Risiko</option>
-              {RISK_CATEGORIES.map((c) => (
-                <option key={c.id} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="md:col-span-2 flex items-center justify-end gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={showConflictsOnly}
-                onChange={(e) => {
-                  setShowConflictsOnly(e.target.checked);
-                  setPage(1);
-                }}
-                className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-              />
-              <span>Konflik saja</span>
-            </label>
-          </div>
+              className="h-3.5 w-3.5 rounded border-white/70 bg-white text-amber-500 accent-[#FACC15] focus:ring-amber-300"
+            />
+            <span>Konflik saja</span>
+          </label>
         </div>
       </div>
 
-      {/* Grand Master Table Card — Visually Faithful to Attached Screenshot */}
-      <div className="rounded-2xl bg-white shadow-sm border border-slate-300/80 overflow-hidden">
-        {/* Title Banner matching Excel Grand Master header */}
-        <div className="px-6 pt-5 pb-3 text-center border-b border-slate-200 bg-white">
-          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 uppercase">
-            GRAND MASTER RISK REGISTER MHKN {titleYearLabel}
-          </h2>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Menampilkan <strong>{filteredAndSorted.length}</strong> entri master dari{' '}
-            <strong>{rawCount}</strong> catatan Risk Assessment · Klik baris untuk melihat detail
-            unit &amp; semester sumber
-          </p>
-        </div>
-
-        {/* Exact 4-Column Excel-Style Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[13px] min-w-[820px]">
-            <thead>
-              <tr className="bg-[#0066B2] text-white">
-                <th className="w-16 px-3 py-3 text-center text-xs font-bold uppercase tracking-wide border border-[#00529B]">
-                  NO
+      {/* Main Table matching Risk Register design with vertical scroll & sticky header */}
+      <div className="rounded-2xl bg-white shadow-sm border border-slate-200/80 overflow-hidden">
+        <div className="overflow-x-auto max-h-[68vh] overflow-y-auto">
+          <table className="w-full text-left border-collapse text-xs min-w-[820px]">
+            <thead className="sticky top-0 z-20 shadow-xs">
+              <tr className="bg-mayapada-gradient-soft text-white align-middle">
+                <th className="px-3 py-3.5 font-semibold text-center w-14 border-r border-white/15">
+                  No
                 </th>
-                <th className="w-52 px-4 py-3 text-center text-xs font-bold uppercase tracking-wide border border-[#00529B]">
+                <th className="px-3 py-3.5 font-semibold whitespace-nowrap w-48 border-r border-white/15">
                   <button
                     type="button"
                     onClick={() => toggleSort('riskCodeMhg')}
-                    className="w-full inline-flex items-center justify-center gap-2 hover:text-sky-100"
+                    className="inline-flex items-center gap-1.5 hover:text-sky-100"
                   >
-                    <span>RISK CODE</span>
-                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-white/15 border border-white/30">
-                      {renderSortIcon('riskCodeMhg')}
-                    </span>
+                    <span>Risk Code</span>
+                    {renderSortIcon('riskCodeMhg')}
                   </button>
                 </th>
-                <th className="px-4 py-3 text-center text-xs font-bold uppercase tracking-wide border border-[#00529B]">
-                  RISK DESCRIPTION
-                </th>
-                <th className="w-64 px-4 py-3 text-center text-xs font-bold uppercase tracking-wide border border-[#00529B]">
+                <th className="px-3 py-3.5 font-semibold">Risk Description</th>
+                <th className="px-3 py-3.5 font-semibold w-56 border-l border-white/15">
                   <button
                     type="button"
                     onClick={() => toggleSort('category')}
-                    className="w-full inline-flex items-center justify-center gap-2 hover:text-sky-100"
+                    className="inline-flex items-center gap-1.5 hover:text-sky-100"
                   >
-                    <span>RISK CATEGORY</span>
-                    <span className="inline-flex h-5 w-5 items-center justify-center rounded-xs bg-white/15 border border-white/30">
-                      {renderSortIcon('category')}
-                    </span>
+                    <span>Risk Category</span>
+                    {renderSortIcon('category')}
                   </button>
                 </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-slate-200/80 align-top">
               {pageRows.map((entry, idx) => {
                 const rowNumber = (currentPage - 1) * pageSize + idx + 1;
-                const isEven = idx % 2 === 0;
                 const rowClass = entry.hasConflict
-                  ? 'bg-amber-50/90 hover:bg-amber-100/80'
-                  : isEven
-                  ? 'bg-[#DCE6F1] hover:bg-[#CBE0F5]'
-                  : 'bg-white hover:bg-sky-50/80';
+                  ? 'bg-amber-50/70 hover:bg-amber-50'
+                  : 'hover:bg-sky-50/40';
 
                 return (
                   <tr
@@ -484,27 +439,30 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
                     onClick={() => setSelectedEntry(entry)}
                     className={`${rowClass} cursor-pointer transition-colors`}
                   >
-                    <td className="px-3 py-2.5 text-center font-bold text-slate-900 border border-slate-300/90 tabular-nums align-middle">
+                    <td className="px-3 py-3 text-center font-mono text-slate-500 tabular-nums border-r border-slate-100">
                       {rowNumber}
                     </td>
-                    <td className="px-4 py-2.5 text-center font-mono font-semibold text-slate-900 border border-slate-300/90 whitespace-nowrap align-middle">
+                    <td className="px-3 py-3 font-mono font-semibold text-[#00529B] whitespace-nowrap border-r border-slate-100">
                       <div className="inline-flex items-center gap-1.5">
                         <span>{entry.riskCodeMhg}</span>
                         {entry.hasConflict && (
                           <span
                             title="Konflik: Kode MHG ini memiliki lebih dari satu deskripsi/kategori berbeda"
-                            className="inline-flex items-center text-amber-700"
+                            className="inline-flex items-center text-amber-600"
                           >
                             <AlertTriangle className="h-3.5 w-3.5" />
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-2.5 text-slate-900 border border-slate-300/90 leading-snug align-middle">
+                    <td className="px-3 py-3 text-slate-800 leading-relaxed font-medium break-words">
                       <RichListRenderer value={entry.description} />
                     </td>
-                    <td className="px-4 py-2.5 text-slate-900 font-medium border border-slate-300/90 align-middle">
-                      {entry.category}
+                    <td className="px-3 py-3 font-semibold text-slate-800 border-l border-slate-100">
+                      <div>{entry.category}</div>
+                      <div className="mt-1 text-[10px] font-normal text-slate-500">
+                        {entry.units.length} unit · {entry.semesters.join(', ')}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -512,13 +470,12 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
 
               {pageRows.length === 0 && (
                 <tr>
-                  <td
-                    colSpan={4}
-                    className="px-6 py-14 text-center text-sm text-slate-500 border border-slate-200 bg-white"
-                  >
+                  <td colSpan={4} className="px-6 py-14 text-center text-sm text-slate-500">
                     {yearMode === 'ALL'
                       ? 'Belum ada data risiko di Risk All Assessment.'
-                      : `Belum ada data risiko pada tahun ${yearMode}. Pilih tahun lain atau tambahkan risiko baru di menu Risk Assessment All.`}
+                      : `Belum ada data risiko pada filter tahun ${yearMode}${
+                          semesterFilter !== 'ALL' ? ` (${semesterFilter})` : ''
+                        }.`}
                   </td>
                 </tr>
               )}
@@ -527,7 +484,7 @@ export const RiskDictionaryView: React.FC<RiskDictionaryViewProps> = ({
         </div>
 
         {/* Pagination Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600">
           <div className="flex items-center gap-2">
             <span>Tampilkan:</span>
             <select

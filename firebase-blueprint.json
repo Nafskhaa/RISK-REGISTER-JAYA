@@ -57,7 +57,7 @@
         "jobRole": {
           "type": "string",
           "maxLength": 80,
-          "description": "Selected position label (Kepala Divisi, Kepala Departemen, Kepala Unit, Staff Pelaksana / Penanggung Jawab)"
+          "description": "Selected position label (Direktur, Kepala Divisi, Kepala Departemen, Kepala Unit, Staff Pelaksana / Penanggung Jawab)"
         },
         "jobLevel": {
           "type": "string",
@@ -76,6 +76,10 @@
         "allowedUnitNames": {
           "type": "array",
           "description": "List of accessible exact unit names assigned to this account"
+        },
+        "allowedUnitCodes": {
+          "type": "array",
+          "description": "List of accessible uppercase unit codes synchronized with allowedUnitIds for atomic risk_counters access"
         },
         "isTrial": {
           "type": "boolean",
@@ -311,10 +315,12 @@
           "maxLength": 500
         },
         "severity": {
-          "type": "number"
+          "type": ["number", "null"],
+          "description": "Initial inherent Severity (1-5). Null for New Risk - Semester 2 (originSemester = S2)."
         },
         "likelihood": {
-          "type": "number"
+          "type": ["number", "null"],
+          "description": "Initial inherent Likelihood (1-5). Null for New Risk - Semester 2 (originSemester = S2)."
         },
         "mitigationPlan": {
           "type": "array",
@@ -392,7 +398,7 @@
     },
     "RiskCounter": {
       "title": "RiskCounter",
-      "description": "Monotonic atomic counter for generating unique MHG and Unit Risk Codes.",
+      "description": "Atomic sequence registry for generating unique global hospital-wide per-category MHG (per year, 8 categories) and per-unit per-category (per year, unit, 8 categories) Risk Codes starting at 001 with recycling on delete.",
       "type": "object",
       "properties": {
         "scope": {
@@ -408,7 +414,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 10,
-          "pattern": "^[A-Z]+$"
+          "pattern": "^[A-Z]+$",
+          "description": "Category MHG code (O, CPS, S, F, HC, CO, IT, H) for global per-category MHG counters (mhg_{year}_{catMhgCode}), or category unit code (O, CPS, S, FIN, HC, CO, IT, H) for per-unit per-category counters (unit_{year}_{unitCode}_{catUnitCode})"
         },
         "unitCode": {
           "type": "string",
@@ -417,7 +424,12 @@
           "pattern": "^[A-Z0-9_\\-]+$"
         },
         "lastSeq": {
-          "type": "number"
+          "type": "number",
+          "description": "Highest currently active sequence number (0 when empty)"
+        },
+        "usedSeqs": {
+          "type": "array",
+          "description": "Sorted active integer sequence numbers (supports gap reuse and safe legacy duplicate-seq deletion)"
         },
         "updatedAt": {
           "type": "string",
@@ -493,6 +505,49 @@
         }
       },
       "required": ["adminUid", "adminEmail", "targetUid", "targetName", "unitId", "unitName", "action", "createdAt"]
+    },
+    "RiskAuditLog": {
+      "title": "RiskAuditLog",
+      "description": "Immutable audit trail of Risk Register creation, updates, priority flags, Semester 1/2 evaluations (including Done/On Progress/Not Yet/Closed/Belum Dievaluasi), and deletions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "riskId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "year": { "type": "number", "minimum": 2026, "maximum": 2100 },
+        "riskCodeMhg": { "type": "string", "maxLength": 40 },
+        "riskCodeUnit": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string" },
+        "ownerPrimary": { "type": "string", "maxLength": 80 },
+        "action": {
+          "type": "string",
+          "enum": ["create", "update", "priority_toggle", "evaluation_update", "semester_continuity", "delete"]
+        },
+        "semester": { "type": "string", "enum": ["S1", "S2", "ALL"] },
+        "summary": { "type": "string", "maxLength": 600 },
+        "beforeGrading": { "type": "string", "maxLength": 30 },
+        "afterGrading": { "type": "string", "maxLength": 30 },
+        "beforeStatus": { "type": "string", "maxLength": 30 },
+        "afterStatus": { "type": "string", "maxLength": 30 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["admin_qr", "unit"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "riskId",
+        "year",
+        "riskCodeMhg",
+        "riskCodeUnit",
+        "category",
+        "ownerPrimary",
+        "action",
+        "summary",
+        "actorUid",
+        "actorName",
+        "actorRole",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -514,11 +569,11 @@
     },
     "/risks/{riskId}": {
       "schema": { "$ref": "#/entities/RiskRecord" },
-      "description": "Unit-isolated Risk Register entries for 2026 and 2027."
+      "description": "Unit-isolated Risk Register entries with S1/S2 evaluations (Done, On Progress, Not Yet, Closed, Belum Dievaluasi)."
     },
     "/risk_counters/{counterId}": {
       "schema": { "$ref": "#/entities/RiskCounter" },
-      "description": "Atomic sequence counters for MHG and Unit Risk Codes."
+      "description": "Atomic sequence counters for global per-category MHG (mhg_{year}_{catMhgCode}) and per-unit per-category Unit Risk Codes (unit_{year}_{unitCode}_{catUnitCode})."
     },
     "/system_meta/{docId}": {
       "schema": { "$ref": "#/entities/SystemMeta" },
@@ -527,6 +582,10 @@
     "/preview_logs/{logId}": {
       "schema": { "$ref": "#/entities/PreviewLog" },
       "description": "Immutable audit logs for Administrator Preview Unit sessions."
+    },
+    "/risk_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/RiskAuditLog" },
+      "description": "Immutable RBAC-scoped audit history for all Risk Register changes and evaluations."
     }
   }
 }

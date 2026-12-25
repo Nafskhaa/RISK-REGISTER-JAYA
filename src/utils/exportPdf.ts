@@ -3,12 +3,13 @@ import autoTable from 'jspdf-autotable';
 import {
   RiskItem,
   RiskYear,
-  calculateScore,
   formatOwnerAdditionalUnitsOnly,
+  getInherentScore,
   getRiskGrading,
   getSemesterRelation,
   normalizeDueMonthName,
   resolveActiveEvaluation,
+  resolveEffectiveRiskGrading,
 } from '../types/risk';
 import { toDisplayPlainText } from './richList';
 
@@ -120,16 +121,19 @@ export async function exportRisksToPdf(
     { align: 'right' }
   );
 
-  // Summary KPI Strip
-  const highCount = risks.filter(
-    (r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'HIGH'
-  ).length;
-  const modCount = risks.filter(
-    (r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'MODERATE'
-  ).length;
-  const lowCount = risks.filter(
-    (r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'LOW'
-  ).length;
+  // Summary KPI Strip (synced to effective grading for active period)
+  const highCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'HIGH';
+  }).length;
+  const modCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'MODERATE';
+  }).length;
+  const lowCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'LOW';
+  }).length;
   const prioCount = risks.filter((r) => r.isPriority).length;
 
   doc.setDrawColor(226, 232, 240);
@@ -153,8 +157,8 @@ export async function exportRisksToPdf(
 
   // Build exact 22-column body matching RiskTableView order & naming
   const tableBody = risks.map((r, index) => {
-    const inherent = calculateScore(r.severity, r.likelihood);
-    const grading = getRiskGrading(inherent);
+    const inherent = getInherentScore(r);
+    const grading = inherent !== null ? getRiskGrading(inherent) : 'N/A';
     const evalView = resolveActiveEvaluation(r, period);
     const relation = getSemesterRelation(r);
     const fullMonth = normalizeDueMonthName(r.dueDateMonth) || '-';
@@ -184,9 +188,9 @@ export async function exportRisksToPdf(
       r.reporter || '-',
       r.ownerPrimary,
       formatOwnerAdditionalUnitsOnly(r.ownerAdditional) || '-',
-      String(r.severity),
-      String(r.likelihood),
-      String(inherent),
+      r.severity !== null ? String(r.severity) : 'N/A',
+      r.likelihood !== null ? String(r.likelihood) : 'N/A',
+      inherent !== null ? String(inherent) : 'N/A',
       grading,
       toDisplayPlainText(r.mitigationPlan),
       r.dueDate || '-',
@@ -227,10 +231,10 @@ export async function exportRisksToPdf(
         'Mitigation Plan or Measurement',
         'Due Date',
         'Due Date Month',
-        'Severity 2',
-        'Likelihood/Probability 3',
-        'Inherent Risk 4',
-        'Grading 5',
+        `Severity ${period === 'S1' ? 'Semester 1' : 'Semester 2'}`,
+        `Likelihood/Probability ${period === 'S1' ? 'Semester 1' : 'Semester 2'}`,
+        `Inherent Risk ${period === 'S1' ? 'Semester 1' : 'Semester 2'}`,
+        `Grading ${period === 'S1' ? 'Semester 1' : 'Semester 2'}`,
         'RPN',
         'Status',
       ],

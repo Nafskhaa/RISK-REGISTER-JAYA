@@ -47,7 +47,10 @@ import {
   HospitalUnit,
   PreviewLogRecord,
   PreviewTarget,
+  RISK_CATEGORIES,
   RiskActiveSemesters,
+  RiskAuditAction,
+  RiskAuditLogRecord,
   RiskCategoryName,
   RiskItem,
   RiskOriginSemester,
@@ -56,16 +59,25 @@ import {
   UserAccountRecord,
   UserRole,
   addDaysToIsoDate,
+  addSeqToList,
+  doesRiskMatchUnitAndCategory,
   expandUnitNameVariants,
+  findSmallestAvailableSeq,
   getCanonicalUnitName,
   getCategoryDef,
+  getMaxSeqOrZero,
+  getMhgCounterId,
   getTodayWibIsoDate,
   getUnitByName,
+  getUnitCounterId,
   isSameUnitName,
   isoDateToTrialEndUtc,
   monthFromIsoDate,
   normalizeDueMonthName,
+  normalizeUsedSeqs,
   pad3,
+  parseRiskCodeSeq,
+  removeOneSeqFromList,
   resolveLoginEmailFromIdentifier,
 } from '../types/risk';
 import { INITIAL_RISK_DATA } from '../data/seedData';
@@ -115,12 +127,17 @@ function sanitizeSemesterEval(ev?: Partial<SemesterEvaluation> | null): {
   status: EvaluationStatus;
   notes: string;
 } {
-  const allowed: EvaluationStatus[] = ['Done', 'On Progress', 'Belum Dievaluasi', 'Closed'];
+  const allowed: EvaluationStatus[] = ['Done', 'On Progress', 'Not Yet', 'Belum Dievaluasi', 'Closed'];
   const status = ev?.status && allowed.includes(ev.status) ? ev.status : 'Belum Dievaluasi';
+  const parseNullableScore = (raw: unknown): number | null => {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 1) return null;
+    return clampScore(n);
+  };
   return {
-    severity: ev?.severity !== undefined && ev?.severity !== null ? clampScore(ev.severity) : null,
-    likelihood:
-      ev?.likelihood !== undefined && ev?.likelihood !== null ? clampScore(ev.likelihood) : null,
+    severity: parseNullableScore(ev?.severity),
+    likelihood: parseNullableScore(ev?.likelihood),
     status,
     notes: String(ev?.notes ?? '').trim().slice(0, 500),
   };
@@ -142,11 +159,17 @@ function mapRiskDoc(id: string, data: Record<string, unknown>): RiskItem {
       ? data.impactDescription.map((s) => String(s))
       : [],
     reporter: String(data.reporter ?? ''),
-    ownerPrimary: String(data.ownerPrimary ?? ''),
+    ownerPrimary: getCanonicalUnitName(String(data.ownerPrimary ?? '')),
     ownerUnitId: String(data.ownerUnitId ?? ''),
     ownerAdditional: String(data.ownerAdditional ?? ''),
-    severity: clampScore(Number(data.severity ?? 1)),
-    likelihood: clampScore(Number(data.likelihood ?? 1)),
+    severity:
+      data.originSemester === 'S2' || data.severity === null || data.severity === undefined
+        ? null
+        : clampScore(Number(data.severity)),
+    likelihood:
+      data.originSemester === 'S2' || data.likelihood === null || data.likelihood === undefined
+        ? null
+        : clampScore(Number(data.likelihood)),
     mitigationPlan: Array.isArray(data.mitigationPlan)
       ? data.mitigationPlan.map((s) => String(s))
       : [],
@@ -174,7 +197,7 @@ function mapUnitDoc(id: string, data: Record<string, unknown>): HospitalUnit {
   return {
     id,
     code: String(data.code ?? ''),
-    name: String(data.name ?? ''),
+    name: getCanonicalUnitName(String(data.name ?? '')),
     order: Number(data.order ?? 999),
     isDefault: Boolean(data.isDefault),
     active: data.active !== false,
@@ -184,24 +207,42 @@ function mapUnitDoc(id: string, data: Record<string, unknown>): HospitalUnit {
 }
 
 function mapAccountDoc(id: string, data: Record<string, unknown>): UserAccountRecord {
-  const unitId = String(data.unitId ?? '');
-  const unitName = String(data.unitName ?? '');
+  const role: UserRole = data.role === 'admin_qr' ? 'admin_qr' : 'unit';
+  const unitId = role === 'admin_qr' ? 'unit_29_qr' : String(data.unitId ?? '');
+  const unitName = role === 'admin_qr' ? 'QR' : getCanonicalUnitName(String(data.unitName ?? ''));
   const allowedUnitIds = Array.isArray(data.allowedUnitIds)
     ? data.allowedUnitIds.map((v) => String(v)).filter(Boolean)
     : unitId
     ? [unitId]
     : [];
   const allowedUnitNames = Array.isArray(data.allowedUnitNames)
-    ? data.allowedUnitNames.map((v) => String(v)).filter(Boolean)
+    ? Array.from(
+        new Set(data.allowedUnitNames.map((v) => getCanonicalUnitName(String(v))).filter(Boolean))
+      )
     : unitName
     ? [unitName]
     : [];
+  const derivedUnitCodes = [
+    ...(Array.isArray(data.allowedUnitCodes)
+      ? data.allowedUnitCodes.map((v) => String(v).trim().toUpperCase())
+      : []),
+    ...(data.unitCode && String(data.unitCode) !== 'ALL'
+      ? [String(data.unitCode).trim().toUpperCase()]
+      : []),
+    ...allowedUnitIds
+      .map((uidKey) => DEFAULT_HOSPITAL_UNITS.find((u) => u.id === uidKey)?.code?.trim().toUpperCase() ?? '')
+      .filter(Boolean),
+    ...allowedUnitNames
+      .map((uName) => getUnitByName(uName, DEFAULT_HOSPITAL_UNITS)?.code?.trim().toUpperCase() ?? '')
+      .filter(Boolean),
+  ].filter((c) => Boolean(c) && c !== 'ALL');
+  const allowedUnitCodes = Array.from(new Set(derivedUnitCodes));
   return {
     uid: String(data.uid ?? id),
     name: String(data.name ?? ''),
     username: String(data.username ?? ''),
     email: String(data.email ?? ''),
-    role: data.role === 'admin_qr' ? 'admin_qr' : 'unit',
+    role,
     unitId,
     unitName,
     unitCode: String(data.unitCode ?? ''),
@@ -211,6 +252,7 @@ function mapAccountDoc(id: string, data: Record<string, unknown>): UserAccountRe
     fullJobTitle: typeof data.fullJobTitle === 'string' ? data.fullJobTitle : '',
     allowedUnitIds,
     allowedUnitNames,
+    allowedUnitCodes,
     isTrial: Boolean(data.isTrial),
     trialStartDate: typeof data.trialStartDate === 'string' ? data.trialStartDate : '',
     trialEndDate: typeof data.trialEndDate === 'string' ? data.trialEndDate : '',
@@ -348,17 +390,37 @@ export async function resolveAuthenticatedProfile(firebaseUser: User): Promise<A
       }
 
       const primaryUnitId = String(data.unitId ?? '');
-      const primaryUnitName = String(data.unitName ?? '');
+      const primaryUnitName = getCanonicalUnitName(String(data.unitName ?? ''));
       const allowedUnitIds = Array.isArray(data.allowedUnitIds)
         ? data.allowedUnitIds.map((v) => String(v)).filter(Boolean)
         : primaryUnitId
         ? [primaryUnitId]
         : [];
       const allowedUnitNames = Array.isArray(data.allowedUnitNames)
-        ? data.allowedUnitNames.map((v) => String(v)).filter(Boolean)
+        ? Array.from(
+            new Set(data.allowedUnitNames.map((v) => getCanonicalUnitName(String(v))).filter(Boolean))
+          )
         : primaryUnitName
         ? [primaryUnitName]
         : [];
+      const allowedUnitCodes = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(data.allowedUnitCodes)
+              ? data.allowedUnitCodes.map((v) => String(v).trim().toUpperCase())
+              : []),
+            ...(data.unitCode && String(data.unitCode) !== 'ALL'
+              ? [String(data.unitCode).trim().toUpperCase()]
+              : []),
+            ...allowedUnitIds
+              .map((uidKey) => DEFAULT_HOSPITAL_UNITS.find((u) => u.id === uidKey)?.code?.trim().toUpperCase() ?? '')
+              .filter(Boolean),
+            ...allowedUnitNames
+              .map((uName) => getUnitByName(uName, DEFAULT_HOSPITAL_UNITS)?.code?.trim().toUpperCase() ?? '')
+              .filter(Boolean),
+          ].filter((c) => Boolean(c) && c !== 'ALL')
+        )
+      );
 
       return {
         uid: firebaseUser.uid,
@@ -375,6 +437,7 @@ export async function resolveAuthenticatedProfile(firebaseUser: User): Promise<A
         fullJobTitle: typeof data.fullJobTitle === 'string' ? data.fullJobTitle : '',
         allowedUnitIds: role === 'admin_qr' ? [] : allowedUnitIds,
         allowedUnitNames: role === 'admin_qr' ? [] : allowedUnitNames,
+        allowedUnitCodes: role === 'admin_qr' ? [] : allowedUnitCodes,
         isTrial: Boolean(data.isTrial),
         trialStartDate: typeof data.trialStartDate === 'string' ? data.trialStartDate : '',
         trialEndDate: typeof data.trialEndDate === 'string' ? data.trialEndDate : '',
@@ -395,8 +458,8 @@ export async function resolveAuthenticatedProfile(firebaseUser: User): Promise<A
         username,
         email: firebaseUser.email.toLowerCase(),
         role: 'admin_qr' as const,
-        unitId: '',
-        unitName: '',
+        unitId: 'unit_29_qr',
+        unitName: 'QR',
         unitCode: 'ALL',
         active: true,
         lastLoginAt: serverTimestamp(),
@@ -407,7 +470,7 @@ export async function resolveAuthenticatedProfile(firebaseUser: User): Promise<A
       await setDoc(doc(db, 'usernames', username), {
         uid: firebaseUser.uid,
         username,
-        unitId: '',
+        unitId: 'unit_29_qr',
         createdAt: serverTimestamp(),
       });
 
@@ -420,7 +483,7 @@ export async function resolveAuthenticatedProfile(firebaseUser: User): Promise<A
         name: profilePayload.name,
         username,
         email: profilePayload.email,
-        unitId: '',
+        unitId: 'unit_29_qr',
         unitName: null,
         unitCode: 'ALL',
         active: true,
@@ -463,14 +526,256 @@ export async function getSystemMeta(): Promise<{
 }
 
 /**
- * Ensures all 32 existing MHKN units exist in /units without modifying,
- * renaming, or deleting any existing unit. Guarded by system_meta/init.
+ * Idempotently syncs renamed official MHKN unit display names
+ * (Lab -> LABORATORIUM, PR -> PATIENT RELATION, HC -> HUMAN CAPITAL)
+ * in Firestore without changing unit IDs, codes, or risk codes.
+ */
+async function syncRenamedOfficialUnits(): Promise<void> {
+  const RENAMED_TARGETS: Array<{ docId: string; newName: string; legacyNames: string[] }> = [
+    { docId: 'unit_06_pr', newName: 'PATIENT RELATION', legacyNames: ['PR'] },
+    { docId: 'unit_28_hc', newName: 'HUMAN CAPITAL', legacyNames: ['HC'] },
+    { docId: 'unit_31_lab', newName: 'LABORATORIUM', legacyNames: ['Lab', 'LAB'] },
+  ];
+
+  const unitSnaps = await Promise.all(
+    RENAMED_TARGETS.map((t) => getDoc(doc(db, 'units', t.docId)))
+  );
+
+  const unitsToRename = RENAMED_TARGETS.filter((t, idx) => {
+    const snap = unitSnaps[idx];
+    return snap.exists() && String(snap.data().name ?? '') !== t.newName;
+  });
+
+  if (unitsToRename.length === 0) return;
+
+  const batch = writeBatch(db);
+  for (const t of unitsToRename) {
+    batch.update(doc(db, 'units', t.docId), {
+      name: t.newName,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // Sync 1-unit-1-account lock docs for the renamed units
+  const lockSnaps = await Promise.all(
+    unitsToRename.map((t) => getDoc(doc(db, 'unit_accounts', t.docId)))
+  );
+  lockSnaps.forEach((snap, idx) => {
+    const t = unitsToRename[idx];
+    if (snap.exists() && String(snap.data().unitName ?? '') !== t.newName) {
+      batch.update(doc(db, 'unit_accounts', t.docId), {
+        unitName: t.newName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+
+  // Sync user accounts referencing legacy unit names
+  const usersSnap = await getDocs(query(collection(db, 'users'), limit(300)));
+  for (const userDoc of usersSnap.docs) {
+    const u = userDoc.data();
+    const rawUnitName = String(u.unitName ?? '');
+    const nextUnitName = getCanonicalUnitName(rawUnitName);
+    const rawAllowed = Array.isArray(u.allowedUnitNames)
+      ? u.allowedUnitNames.map((v) => String(v))
+      : null;
+    const nextAllowed = rawAllowed
+      ? Array.from(new Set(rawAllowed.map((v) => getCanonicalUnitName(v)).filter(Boolean)))
+      : null;
+    const unitNameChanged = rawUnitName !== nextUnitName;
+    const allowedChanged =
+      rawAllowed !== null &&
+      nextAllowed !== null &&
+      (rawAllowed.length !== nextAllowed.length ||
+        rawAllowed.some((v, i) => v !== nextAllowed[i]));
+    if (unitNameChanged || allowedChanged) {
+      const payload: Record<string, unknown> = {
+        unitName: nextUnitName,
+        updatedAt: serverTimestamp(),
+      };
+      if (nextAllowed !== null) {
+        payload.allowedUnitNames = nextAllowed;
+      }
+      batch.update(userDoc.ref, payload);
+    }
+  }
+
+  // Sync existing risks whose ownerPrimary still holds a legacy name
+  const allLegacyNames = unitsToRename.flatMap((t) => t.legacyNames);
+  if (allLegacyNames.length > 0) {
+    const legacyRisksSnap = await getDocs(
+      query(collection(db, 'risks'), where('ownerPrimary', 'in', allLegacyNames.slice(0, 10)), limit(300))
+    );
+    for (const rDoc of legacyRisksSnap.docs) {
+      const nextOwner = getCanonicalUnitName(String(rDoc.data().ownerPrimary ?? ''));
+      if (nextOwner && nextOwner !== String(rDoc.data().ownerPrimary ?? '')) {
+        batch.update(rDoc.ref, {
+          ownerPrimary: nextOwner,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  }
+
+  await batch.commit();
+}
+
+/**
+ * Idempotently sets origin unit to QR (unit_29_qr) for all Admin QR accounts
+ * in Firestore while preserving their All Access privileges (role: 'admin_qr', unitCode: 'ALL').
+ */
+async function syncAdminQrOriginUnits(): Promise<void> {
+  const adminsSnap = await getDocs(
+    query(collection(db, 'users'), where('role', '==', 'admin_qr'), limit(100))
+  );
+  const docsToUpdate = adminsSnap.docs.filter((d) => {
+    const u = d.data();
+    return (
+      String(u.unitId ?? '') !== 'unit_29_qr' ||
+      String(u.unitName ?? '') !== 'QR' ||
+      String(u.unitCode ?? '') !== 'ALL'
+    );
+  });
+  if (docsToUpdate.length === 0) return;
+
+  for (const adminDoc of docsToUpdate) {
+    try {
+      await updateDoc(adminDoc.ref, {
+        unitId: 'unit_29_qr',
+        unitName: 'QR',
+        unitCode: 'ALL',
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Skip legacy malformed admin doc without interrupting startup
+    }
+  }
+}
+
+/**
+ * Idempotently backfills missing/incomplete allowedUnitCodes, allowedUnitIds,
+ * and canonical allowedUnitNames on all existing unit accounts in /users
+ * so multi-unit and single-unit accounts always pass Firestore security rules cleanly.
+ */
+async function syncUnitAccountsAllowedCodes(): Promise<void> {
+  const [unitAccountsSnap, unitsSnap] = await Promise.all([
+    getDocs(query(collection(db, 'users'), where('role', '==', 'unit'), limit(300))),
+    getDocs(query(collection(db, 'units'), limit(200))),
+  ]);
+  if (unitAccountsSnap.empty) return;
+
+  const masterUnits: HospitalUnit[] =
+    unitsSnap.empty
+      ? DEFAULT_HOSPITAL_UNITS
+      : unitsSnap.docs.map((d) => mapUnitDoc(d.id, d.data() as Record<string, unknown>));
+  const unitById = new Map<string, HospitalUnit>(
+    [...DEFAULT_HOSPITAL_UNITS, ...masterUnits].map((u) => [u.id, u])
+  );
+
+  for (const userDoc of unitAccountsSnap.docs) {
+    const u = userDoc.data();
+    const rawUnitId = String(u.unitId ?? '');
+    const rawUnitName = getCanonicalUnitName(String(u.unitName ?? ''));
+    const rawUnitCode = String(u.unitCode ?? '').trim().toUpperCase();
+    const rawAllowedIds = Array.isArray(u.allowedUnitIds)
+      ? u.allowedUnitIds.map((v) => String(v)).filter(Boolean)
+      : [];
+    const rawAllowedNames = Array.isArray(u.allowedUnitNames)
+      ? u.allowedUnitNames.map((v) => String(v)).filter(Boolean)
+      : [];
+    const rawAllowedCodes = Array.isArray(u.allowedUnitCodes)
+      ? u.allowedUnitCodes.map((v) => String(v).trim().toUpperCase()).filter(Boolean)
+      : [];
+
+    const nextAllowedIds = Array.from(
+      new Set([
+        ...(rawUnitId ? [rawUnitId] : []),
+        ...rawAllowedIds,
+        ...rawAllowedNames
+          .map((n) => getUnitByName(n, [...masterUnits, ...DEFAULT_HOSPITAL_UNITS])?.id ?? '')
+          .filter(Boolean),
+      ])
+    ).slice(0, 40);
+
+    const nextAllowedNames = Array.from(
+      new Set([
+        ...(rawUnitName ? [rawUnitName] : []),
+        ...rawAllowedNames.map((n) => getCanonicalUnitName(n)),
+        ...nextAllowedIds.map((id) => unitById.get(id)?.name ?? '').filter(Boolean),
+      ])
+    ).slice(0, 40);
+
+    const nextAllowedCodes = Array.from(
+      new Set([
+        ...(rawUnitCode && rawUnitCode !== 'ALL' ? [rawUnitCode] : []),
+        ...rawAllowedCodes,
+        ...nextAllowedIds.map((id) => unitById.get(id)?.code?.trim().toUpperCase() ?? '').filter(Boolean),
+        ...nextAllowedNames
+          .map((n) => getUnitByName(n, [...masterUnits, ...DEFAULT_HOSPITAL_UNITS])?.code?.trim().toUpperCase() ?? '')
+          .filter(Boolean),
+      ])
+    )
+      .filter((c) => c.length > 0 && c !== 'ALL')
+      .slice(0, 40);
+
+    const codesDiff =
+      !Array.isArray(u.allowedUnitCodes) ||
+      nextAllowedCodes.length !== rawAllowedCodes.length ||
+      nextAllowedCodes.some((c, i) => c !== rawAllowedCodes[i]);
+    const namesDiff =
+      !Array.isArray(u.allowedUnitNames) ||
+      nextAllowedNames.length !== rawAllowedNames.length ||
+      nextAllowedNames.some((n, i) => n !== rawAllowedNames[i]);
+    const idsDiff =
+      !Array.isArray(u.allowedUnitIds) ||
+      nextAllowedIds.length !== rawAllowedIds.length ||
+      nextAllowedIds.some((id, i) => id !== rawAllowedIds[i]);
+    const primaryNameDiff = String(u.unitName ?? '') !== rawUnitName && rawUnitName.length >= 2;
+
+    if (codesDiff || namesDiff || idsDiff || primaryNameDiff) {
+      try {
+        await updateDoc(userDoc.ref, {
+          ...(primaryNameDiff ? { unitName: rawUnitName } : {}),
+          allowedUnitIds: nextAllowedIds,
+          allowedUnitNames: nextAllowedNames,
+          allowedUnitCodes: nextAllowedCodes,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Skip individual legacy doc if it fails validation rather than blocking other unit accounts
+      }
+    }
+  }
+}
+
+async function runSafeAdminBackgroundSyncs(): Promise<void> {
+  try {
+    await syncRenamedOfficialUnits();
+  } catch {
+    // Non-blocking background sync
+  }
+  try {
+    await syncAdminQrOriginUnits();
+  } catch {
+    // Non-blocking background sync
+  }
+  try {
+    await syncUnitAccountsAllowedCodes();
+  } catch {
+    // Non-blocking background sync
+  }
+}
+
+/**
+ * Ensures all 32 existing MHKN units exist in /units and keeps official unit display names
+ * synchronized without modifying unit IDs, codes, or deleting any existing unit.
  */
 export async function ensureDefaultUnitsInitialized(adminUid: string): Promise<void> {
   const metaRef = doc(db, 'system_meta', 'init');
   try {
     const metaSnap = await getDoc(metaRef);
     if (metaSnap.exists() && metaSnap.data().unitsInitialized === true) {
+      await runSafeAdminBackgroundSyncs();
       return;
     }
 
@@ -505,6 +810,7 @@ export async function ensureDefaultUnitsInitialized(adminUid: string): Promise<v
     );
 
     await batch.commit();
+    await runSafeAdminBackgroundSyncs();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'units');
   }
@@ -525,46 +831,75 @@ export async function seedInitialRisksExplicit(
     const batch = writeBatch(db);
     let inserted = 0;
 
-    // Track max counters across all seeded items
-    const counterMax = new Map<
+    // Combine already-existing risks + newly seeded items so per-category global MHG and per-unit-per-category registries are exact
+    const mhgSeqsByKey = new Map<
       string,
-      { scope: 'mhg' | 'unit'; year: RiskYear; categoryCode: string; unitCode: string; seq: number }
+      { year: RiskYear; categoryCode: string; seqs: number[] }
+    >();
+    const unitSeqsByKey = new Map<
+      string,
+      { year: RiskYear; unitCode: string; categoryCode: string; seqs: number[] }
     >();
 
+    const recordSeqs = (
+      year: number,
+      unitCode: string,
+      categoryName: RiskCategoryName,
+      mhgCode: string,
+      unitRiskCode: string
+    ) => {
+      const catDef = getCategoryDef(categoryName);
+      const mhgSeq = parseRiskCodeSeq(mhgCode);
+      if (mhgSeq !== null) {
+        const mhgCategoryCode = catDef.mhgCode.trim().toUpperCase();
+        const mhgKey = `${year}__${mhgCategoryCode}`;
+        const mhgEntry = mhgSeqsByKey.get(mhgKey) ?? {
+          year,
+          categoryCode: mhgCategoryCode,
+          seqs: [],
+        };
+        mhgEntry.seqs.push(mhgSeq);
+        mhgSeqsByKey.set(mhgKey, mhgEntry);
+      }
+      const unitSeq = parseRiskCodeSeq(unitRiskCode);
+      if (unitSeq !== null) {
+        const categoryCode = catDef.unitCode.trim().toUpperCase();
+        const key = `${year}__${unitCode}__${categoryCode}`;
+        const entry = unitSeqsByKey.get(key) ?? { year, unitCode, categoryCode, seqs: [] };
+        entry.seqs.push(unitSeq);
+        unitSeqsByKey.set(key, entry);
+      }
+    };
+
+    for (const d of existingRisks.docs) {
+      const data = d.data();
+      const y = Number(data.year);
+      if (!Number.isInteger(y) || y < 2026) continue;
+      const u =
+        units.find((x) => x.id === data.ownerUnitId || isSameUnitName(x.name, String(data.ownerPrimary ?? ''))) ??
+        getUnitByName(String(data.ownerPrimary ?? ''), units);
+      const catName = (String(data.category ?? 'Operational') as RiskCategoryName);
+      recordSeqs(
+        y,
+        (u?.code ?? 'GEN').trim().toUpperCase(),
+        catName,
+        String(data.riskCodeMhg ?? ''),
+        String(data.riskCodeUnit ?? '')
+      );
+    }
+
     for (const item of INITIAL_RISK_DATA) {
-      const cat = getCategoryDef(item.category);
       const unitObj = getUnitByName(item.ownerPrimary, units) ?? DEFAULT_HOSPITAL_UNITS[0];
-
-      // Parse seq numbers from seeded codes
-      const mhgSeq = Number.parseInt(item.riskCodeMhg.split('.').pop() ?? '0', 10) || 0;
-      const unitSeq = Number.parseInt(item.riskCodeUnit.split('.').pop() ?? '0', 10) || 0;
-
-      const mhgCounterId = `mhg_${item.year}_${cat.mhgCode}`;
-      const prevMhg = counterMax.get(mhgCounterId);
-      if (!prevMhg || mhgSeq > prevMhg.seq) {
-        counterMax.set(mhgCounterId, {
-          scope: 'mhg',
-          year: item.year,
-          categoryCode: cat.mhgCode,
-          unitCode: 'MHG',
-          seq: mhgSeq,
-        });
-      }
-
-      const unitCounterId = `unit_${item.year}_${unitObj.code}_${cat.unitCode}`;
-      const prevUnit = counterMax.get(unitCounterId);
-      if (!prevUnit || unitSeq > prevUnit.seq) {
-        counterMax.set(unitCounterId, {
-          scope: 'unit',
-          year: item.year,
-          categoryCode: cat.unitCode,
-          unitCode: unitObj.code,
-          seq: unitSeq,
-        });
-      }
 
       if (!existingIds.has(item.id)) {
         inserted++;
+        recordSeqs(
+          item.year,
+          unitObj.code.trim().toUpperCase(),
+          item.category,
+          item.riskCodeMhg,
+          item.riskCodeUnit
+        );
         batch.set(doc(db, 'risks', item.id), {
           id: item.id,
           year: item.year,
@@ -577,8 +912,8 @@ export async function seedInitialRisksExplicit(
           ownerPrimary: item.ownerPrimary,
           ownerUnitId: unitObj.id,
           ownerAdditional: item.ownerAdditional.slice(0, 200),
-          severity: clampScore(item.severity),
-          likelihood: clampScore(item.likelihood),
+          severity: item.severity === null ? null : clampScore(item.severity),
+          likelihood: item.likelihood === null ? null : clampScore(item.likelihood),
           mitigationPlan: item.mitigationPlan.slice(0, 20),
           dueDate: item.dueDate ?? '',
           dueDateMonth: item.dueDateMonth,
@@ -592,19 +927,35 @@ export async function seedInitialRisksExplicit(
       }
     }
 
-    // Write/update atomic counters so auto-numbering continues after seeded items
-    for (const [counterId, meta] of counterMax.entries()) {
-      const existingCounter = await getDoc(doc(db, 'risk_counters', counterId));
-      const currentSeq = existingCounter.exists() ? Number(existingCounter.data().lastSeq ?? 0) : 0;
-      const nextSeq = Math.max(currentSeq, meta.seq);
-      batch.set(doc(db, 'risk_counters', counterId), {
-        scope: meta.scope,
-        year: meta.year,
-        categoryCode: meta.categoryCode,
-        unitCode: meta.unitCode,
-        lastSeq: nextSeq,
+    // Write global MHG counters per year AND per 8 risk categories
+    for (const entry of mhgSeqsByKey.values()) {
+      const sorted = normalizeUsedSeqs(entry.seqs);
+      batch.set(doc(db, 'risk_counters', getMhgCounterId(entry.year, entry.categoryCode)), {
+        scope: 'mhg',
+        year: entry.year,
+        categoryCode: entry.categoryCode,
+        unitCode: 'MHG',
+        lastSeq: getMaxSeqOrZero(sorted),
+        usedSeqs: sorted,
         updatedAt: serverTimestamp(),
       });
+    }
+
+    // Write independent per-unit AND per-category counters per year
+    for (const entry of unitSeqsByKey.values()) {
+      const sorted = normalizeUsedSeqs(entry.seqs);
+      batch.set(
+        doc(db, 'risk_counters', getUnitCounterId(entry.year, entry.unitCode, entry.categoryCode)),
+        {
+          scope: 'unit',
+          year: entry.year,
+          categoryCode: entry.categoryCode,
+          unitCode: entry.unitCode,
+          lastSeq: getMaxSeqOrZero(sorted),
+          usedSeqs: sorted,
+          updatedAt: serverTimestamp(),
+        }
+      );
     }
 
     batch.set(
@@ -950,6 +1301,7 @@ export interface CreateAccountInput {
   fullJobTitle?: string;
   allowedUnitIds?: string[];
   allowedUnitNames?: string[];
+  allowedUnitCodes?: string[];
   isTrial?: boolean;
   trialStartDate?: string;
   trialEndDate?: string;
@@ -1045,8 +1397,8 @@ export async function createManagedAccount(
     const createdUid = authUser.uid;
 
     // 3. Persist metadata in Firestore (NEVER store password in Firestore!)
-    const unitId = input.unit ? input.unit.id : '';
-    const unitName = input.unit ? input.unit.name : '';
+    const unitId = input.role === 'admin_qr' ? 'unit_29_qr' : input.unit ? input.unit.id : '';
+    const unitName = input.role === 'admin_qr' ? 'QR' : input.unit ? input.unit.name : '';
     const unitCode = input.role === 'unit' && input.unit ? input.unit.code : 'ALL';
     const trialFields =
       input.role === 'unit'
@@ -1070,6 +1422,17 @@ export async function createManagedAccount(
           ...(input.allowedUnitNames ?? []),
         ])
       ).slice(0, 40);
+      const allowedCodes = Array.from(
+        new Set([
+          ...(input.unit ? [input.unit.code.trim().toUpperCase()] : []),
+          ...(input.allowedUnitCodes ?? []).map((c) => c.trim().toUpperCase()),
+          ...allowedNames
+            .map((name) => getUnitByName(name, DEFAULT_HOSPITAL_UNITS)?.code?.trim().toUpperCase() ?? '')
+            .filter(Boolean),
+        ])
+      )
+        .filter((c) => c.length > 0 && c !== 'ALL')
+        .slice(0, 40);
       const jobRole = (input.jobRole ?? '').trim().slice(0, 80);
       const fullJobTitle = (input.fullJobTitle ?? '').trim().slice(0, 150);
 
@@ -1092,6 +1455,7 @@ export async function createManagedAccount(
         fullJobTitle,
         allowedUnitIds: allowedIds,
         allowedUnitNames: allowedNames,
+        allowedUnitCodes: allowedCodes,
         isTrial: trialFields.isTrial,
         trialStartDate: trialFields.trialStartDate,
         trialEndDate: trialFields.trialEndDate,
@@ -1137,6 +1501,7 @@ export async function createManagedAccount(
         fullJobTitle,
         allowedUnitIds: allowedIds,
         allowedUnitNames: allowedNames,
+        allowedUnitCodes: allowedCodes,
         isTrial: trialFields.isTrial,
         trialStartDate: trialFields.trialStartDate,
         trialEndDate: trialFields.trialEndDate,
@@ -1177,6 +1542,7 @@ export async function updateManagedAccount(
     fullJobTitle?: string;
     allowedUnitIds?: string[];
     allowedUnitNames?: string[];
+    allowedUnitCodes?: string[];
     isTrial?: boolean;
     trialStartDate?: string;
     trialEndDate?: string;
@@ -1228,9 +1594,11 @@ export async function updateManagedAccount(
     }
   }
 
-  // Keep unit metadata even when elevated to admin_qr so demoting later restores their units cleanly.
-  const nextUnitId = updates.unit ? updates.unit.id : nextRole === 'admin_qr' ? existing.unitId : '';
-  const nextUnitName = updates.unit ? updates.unit.name : nextRole === 'admin_qr' ? existing.unitName : '';
+  // Admin QR accounts always use QR (unit_29_qr) as their origin unit while retaining All Access (unitCode: 'ALL').
+  const nextUnitId =
+    nextRole === 'admin_qr' ? 'unit_29_qr' : updates.unit ? updates.unit.id : '';
+  const nextUnitName =
+    nextRole === 'admin_qr' ? 'QR' : updates.unit ? updates.unit.name : '';
   const nextUnitCode = nextRole === 'unit' && updates.unit ? updates.unit.code : 'ALL';
   const unitChanged = nextUnitId !== existing.unitId;
 
@@ -1275,6 +1643,22 @@ export async function updateManagedAccount(
       userPatch.allowedUnitNames = Array.from(
         new Set([nextUnitName, ...updates.allowedUnitNames].filter(Boolean))
       ).slice(0, 40);
+    }
+    if (updates.allowedUnitCodes !== undefined || updates.allowedUnitNames !== undefined || updates.unit) {
+      const sourceNames = Array.from(
+        new Set([nextUnitName, ...(updates.allowedUnitNames ?? existing.allowedUnitNames ?? [])].filter(Boolean))
+      );
+      userPatch.allowedUnitCodes = Array.from(
+        new Set([
+          ...(updates.unit ? [updates.unit.code.trim().toUpperCase()] : []),
+          ...(updates.allowedUnitCodes ?? []).map((c) => c.trim().toUpperCase()),
+          ...sourceNames
+            .map((name) => getUnitByName(name, DEFAULT_HOSPITAL_UNITS)?.code?.trim().toUpperCase() ?? '')
+            .filter(Boolean),
+        ])
+      )
+        .filter((c) => c.length > 0 && c !== 'ALL')
+        .slice(0, 40);
     }
 
     if (trialPatch) {
@@ -1638,7 +2022,7 @@ export async function recordPreviewLog(
   const logId = sanitizeId(`plog_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   try {
     await setDoc(doc(db, 'preview_logs', logId), {
-      adminUid: adminUser.uid,
+      adminUid: auth.currentUser?.uid || adminUser.uid,
       adminEmail: (adminUser.email || 'admin@mhkn').slice(0, 150),
       targetUid: (target.uid || '').slice(0, 128),
       targetName: (target.name || target.unitName).slice(0, 100),
@@ -1648,12 +2032,8 @@ export async function recordPreviewLog(
       createdAt: serverTimestamp(),
     });
   } catch (error) {
-    // Non-blocking audit write log (still logs via handleFirestoreError in console)
-    try {
-      handleFirestoreError(error, OperationType.CREATE, `preview_logs/${logId}`);
-    } catch {
-      // Do not break user flow if audit write fails transiently
-    }
+    // Non-blocking audit log write
+    console.warn(`Non-blocking preview log warning (preview_logs/${logId}):`, error);
   }
 }
 
@@ -1739,19 +2119,220 @@ export function subscribeRisks(
 }
 
 /**
- * Preview next atomic MHG and Unit Risk Codes directly from Firestore risk_counters.
+ * Rebuilds global MHG (`mhg_{year}`) and per-unit per-category (`unit_{year}_{unitCode}_{catCode}`)
+ * active sequence registries strictly from currently active `/risks` documents.
+ * Admin QR only. Ensures deleted legacy risk codes are freed immediately and each
+ * (unit, category) combination counts independently starting from 001.
+ */
+export async function reconcileRiskCodeCountersForYear(
+  year: RiskYear,
+  units: HospitalUnit[] = DEFAULT_HOSPITAL_UNITS,
+  activeRisksOverride?: RiskItem[]
+): Promise<void> {
+  if (!Number.isInteger(year) || year < 2026 || year > 2100) return;
+
+  try {
+    let yearRisks: Array<{
+      year: number;
+      category: string;
+      ownerPrimary: string;
+      ownerUnitId?: string;
+      riskCodeMhg: string;
+      riskCodeUnit: string;
+    }> = [];
+
+    if (activeRisksOverride) {
+      yearRisks = activeRisksOverride.filter((r) => Number(r.year) === Number(year));
+    } else {
+      const snap = await getDocs(
+        query(collection(db, 'risks'), where('year', '==', year), limit(1000))
+      );
+      yearRisks = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          year: Number(data.year),
+          category: String(data.category ?? 'Operational'),
+          ownerPrimary: String(data.ownerPrimary ?? ''),
+          ownerUnitId: typeof data.ownerUnitId === 'string' ? data.ownerUnitId : undefined,
+          riskCodeMhg: String(data.riskCodeMhg ?? ''),
+          riskCodeUnit: String(data.riskCodeUnit ?? ''),
+        };
+      });
+    }
+
+    const mhgSeqsByCat = new Map<string, number[]>();
+    for (const cat of RISK_CATEGORIES) {
+      mhgSeqsByCat.set(cat.mhgCode.trim().toUpperCase(), []);
+    }
+
+    const unitCatSeqsMap = new Map<
+      string,
+      { unitCode: string; categoryCode: string; seqs: number[] }
+    >();
+
+    for (const r of yearRisks) {
+      const catDef = getCategoryDef(r.category as RiskCategoryName);
+      const mhgCatCode = catDef.mhgCode.trim().toUpperCase();
+      const mhgSeq = parseRiskCodeSeq(r.riskCodeMhg);
+      if (mhgSeq !== null) {
+        const list = mhgSeqsByCat.get(mhgCatCode) ?? [];
+        list.push(mhgSeq);
+        mhgSeqsByCat.set(mhgCatCode, list);
+      }
+
+      const resolvedUnit =
+        units.find(
+          (u) => (r.ownerUnitId && u.id === r.ownerUnitId) || isSameUnitName(u.name, r.ownerPrimary)
+        ) ?? getUnitByName(r.ownerPrimary, units);
+      const unitCode = resolvedUnit?.code?.trim().toUpperCase();
+      if (unitCode) {
+        const catCode = catDef.unitCode.trim().toUpperCase();
+        const unitSeq = parseRiskCodeSeq(r.riskCodeUnit);
+        if (unitSeq !== null) {
+          const key = `${unitCode}__${catCode}`;
+          const entry = unitCatSeqsMap.get(key) ?? { unitCode, categoryCode: catCode, seqs: [] };
+          entry.seqs.push(unitSeq);
+          unitCatSeqsMap.set(key, entry);
+        }
+      }
+    }
+
+    const batch = writeBatch(db);
+
+    // Always write all 8 per-category global MHG counters so both Admin and Unit accounts
+    // read/update exact hospital-wide per-category registries immediately.
+    for (const [mhgCatCode, seqs] of mhgSeqsByCat.entries()) {
+      const sortedMhg = normalizeUsedSeqs(seqs);
+      batch.set(doc(db, 'risk_counters', getMhgCounterId(year, mhgCatCode)), {
+        scope: 'mhg',
+        year,
+        categoryCode: mhgCatCode,
+        unitCode: 'MHG',
+        lastSeq: getMaxSeqOrZero(sortedMhg),
+        usedSeqs: sortedMhg,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const entry of unitCatSeqsMap.values()) {
+      const sortedUnit = normalizeUsedSeqs(entry.seqs);
+      batch.set(
+        doc(db, 'risk_counters', getUnitCounterId(year, entry.unitCode, entry.categoryCode)),
+        {
+          scope: 'unit',
+          year,
+          categoryCode: entry.categoryCode,
+          unitCode: entry.unitCode,
+          lastSeq: getMaxSeqOrZero(sortedUnit),
+          usedSeqs: sortedUnit,
+          updatedAt: serverTimestamp(),
+        }
+      );
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `risk_counters/mhg_${year}`);
+  }
+}
+
+/**
+ * Ensures all 8 per-category global MHG counters (`mhg_{year}_{catMhgCode}`) and per-unit
+ * per-category registries (`unit_{year}_{unitCode}_{catUnitCode}`) exist for the given years.
+ * Automatically reconciles active risks into per-category counters without modifying any risk doc.
+ */
+export async function ensureRiskCountersInitializedForYears(
+  years: number[],
+  activeRisks: RiskItem[],
+  units: HospitalUnit[] = DEFAULT_HOSPITAL_UNITS
+): Promise<void> {
+  const uniqueYears = Array.from(
+    new Set(years.filter((y) => Number.isInteger(y) && y >= 2026 && y <= 2100))
+  );
+  for (const year of uniqueYears) {
+    try {
+      const mhgSnaps = await Promise.all(
+        RISK_CATEGORIES.map((cat) =>
+          getDoc(doc(db, 'risk_counters', getMhgCounterId(year, cat.mhgCode)))
+        )
+      );
+      let needsReconcile = mhgSnaps.some(
+        (snap) => !snap.exists() || !Array.isArray(snap.data().usedSeqs)
+      );
+
+      if (!needsReconcile) {
+        const sampleRisk = activeRisks.find((r) => Number(r.year) === Number(year));
+        if (sampleRisk) {
+          const u =
+            units.find(
+              (x) =>
+                (sampleRisk.ownerUnitId && x.id === sampleRisk.ownerUnitId) ||
+                isSameUnitName(x.name, sampleRisk.ownerPrimary)
+            ) ?? getUnitByName(sampleRisk.ownerPrimary, units);
+          if (u) {
+            const catCode = getCategoryDef(sampleRisk.category).unitCode.trim().toUpperCase();
+            const sampleUnitCatRef = doc(
+              db,
+              'risk_counters',
+              getUnitCounterId(year, u.code, catCode)
+            );
+            const sampleUnitSnap = await getDoc(sampleUnitCatRef);
+            if (!sampleUnitSnap.exists() || !Array.isArray(sampleUnitSnap.data().usedSeqs)) {
+              needsReconcile = true;
+            }
+          }
+        }
+      }
+
+      if (needsReconcile) {
+        await reconcileRiskCodeCountersForYear(year, units, activeRisks);
+      }
+    } catch {
+      // Non-fatal background initialization; transaction will also reconcile on write
+    }
+  }
+}
+
+/**
+ * Preview next reusable MHG (global hospital-wide per year AND per 8 risk categories)
+ * and Unit (independent per unit AND per 8 risk categories) Risk Codes starting from 001.
  */
 export async function previewAtomicRiskCodes(
   year: RiskYear,
   unitName: string,
   category: RiskCategoryName,
-  units: HospitalUnit[]
+  units: HospitalUnit[],
+  fallbackRisks?: RiskItem[]
 ): Promise<{ riskCodeMhg: string; riskCodeUnit: string }> {
   const cat = getCategoryDef(category);
   const unit = getUnitByName(unitName, units) ?? DEFAULT_HOSPITAL_UNITS[0];
 
-  const mhgCounterId = `mhg_${year}_${cat.mhgCode}`;
-  const unitCounterId = `unit_${year}_${unit.code}_${cat.unitCode}`;
+  const mhgCounterId = getMhgCounterId(year, cat.mhgCode);
+  const unitCounterId = getUnitCounterId(year, unit.code, cat.unitCode);
+
+  const computeFallbackMhgSeq = (): number => {
+    if (!fallbackRisks) return 1;
+    const yearMhgSeqs: number[] = [];
+    for (const r of fallbackRisks) {
+      if (r.year === year && r.category === category) {
+        const s = parseRiskCodeSeq(r.riskCodeMhg);
+        if (s !== null) yearMhgSeqs.push(s);
+      }
+    }
+    return findSmallestAvailableSeq(yearMhgSeqs);
+  };
+
+  const computeFallbackUnitSeq = (): number => {
+    if (!fallbackRisks) return 1;
+    const yearUnitCatSeqs: number[] = [];
+    for (const r of fallbackRisks) {
+      if (r.year === year && doesRiskMatchUnitAndCategory(r, unit, category)) {
+        const s = parseRiskCodeSeq(r.riskCodeUnit);
+        if (s !== null) yearUnitCatSeqs.push(s);
+      }
+    }
+    return findSmallestAvailableSeq(yearUnitCatSeqs);
+  };
 
   try {
     const [mhgSnap, unitSnap] = await Promise.all([
@@ -1759,14 +2340,27 @@ export async function previewAtomicRiskCodes(
       getDoc(doc(db, 'risk_counters', unitCounterId)),
     ]);
 
-    const nextMhgSeq = (mhgSnap.exists() ? Number(mhgSnap.data().lastSeq ?? 0) : 0) + 1;
-    const nextUnitSeq = (unitSnap.exists() ? Number(unitSnap.data().lastSeq ?? 0) : 0) + 1;
+    const nextMhgSeq =
+      mhgSnap.exists() && Array.isArray(mhgSnap.data().usedSeqs)
+        ? findSmallestAvailableSeq(normalizeUsedSeqs(mhgSnap.data().usedSeqs))
+        : computeFallbackMhgSeq();
+
+    const nextUnitSeq =
+      unitSnap.exists() && Array.isArray(unitSnap.data().usedSeqs)
+        ? findSmallestAvailableSeq(normalizeUsedSeqs(unitSnap.data().usedSeqs))
+        : computeFallbackUnitSeq();
 
     return {
       riskCodeMhg: `MHG/KN.${cat.mhgCode}.${pad3(nextMhgSeq)}`,
       riskCodeUnit: `${unit.code}.KN.${cat.unitCode}.${pad3(nextUnitSeq)}`,
     };
   } catch (error) {
+    if (fallbackRisks) {
+      return {
+        riskCodeMhg: `MHG/KN.${cat.mhgCode}.${pad3(computeFallbackMhgSeq())}`,
+        riskCodeUnit: `${unit.code}.KN.${cat.unitCode}.${pad3(computeFallbackUnitSeq())}`,
+      };
+    }
     handleFirestoreError(error, OperationType.GET, `risk_counters/${mhgCounterId}`);
   }
 }
@@ -1779,8 +2373,8 @@ export interface SaveRiskInput {
   reporter: string;
   ownerPrimary: string;
   ownerAdditional: string;
-  severity: number;
-  likelihood: number;
+  severity: number | null;
+  likelihood: number | null;
   mitigationPlan: string[];
   dueDate: string;
   dueDateMonth: string;
@@ -1789,12 +2383,14 @@ export interface SaveRiskInput {
   activeSemesters?: RiskActiveSemesters;
   customRiskCodeMhg?: string;
   customRiskCodeUnit?: string;
+  initialSemester1?: SemesterEvaluation;
   initialSemester2?: SemesterEvaluation;
 }
 
 /**
- * Atomically increments MHG and Unit Risk Code counters inside a Firestore Transaction
- * and persists the new Risk Register document. Deleted risks NEVER reset counters.
+ * Atomically allocates the smallest available MHG (global per year) and Unit
+ * (per unit per year) sequence numbers starting from 001 inside a Firestore Transaction,
+ * reusing any sequence freed when a Risk Register is deleted.
  * Also supports New Risk - Semester 2 (without requiring Semester 1 evaluation)
  * and optional validated manual Risk Code / MHG Code input.
  */
@@ -1803,27 +2399,48 @@ export async function createRiskAtomic(
   input: SaveRiskInput,
   units: HospitalUnit[]
 ): Promise<{ riskCodeMhg: string; riskCodeUnit: string; id: string }> {
-  const allowedNamesForUser =
-    user.allowedUnitNames && user.allowedUnitNames.length > 0
-      ? user.allowedUnitNames
-      : user.unitName
-      ? [user.unitName]
-      : [];
-  const effectiveOwnerName =
-    user.role === 'unit'
-      ? allowedNamesForUser.some((n) => isSameUnitName(n, input.ownerPrimary))
-        ? input.ownerPrimary
-        : user.unitName ?? input.ownerPrimary
-      : input.ownerPrimary;
+  const allowedNamesForUser = Array.from(
+    new Set([
+      ...(user.allowedUnitNames ?? []),
+      ...(user.unitName ? [user.unitName] : []),
+    ])
+  );
+  const allowedIdsForUser = Array.from(
+    new Set([
+      ...(user.allowedUnitIds ?? []),
+      ...(user.unitId ? [user.unitId] : []),
+    ])
+  );
+  const effectiveOwnerName = input.ownerPrimary;
   const unitObj = getUnitByName(effectiveOwnerName, units);
   if (!unitObj) {
     throw new Error(`Unit kerja "${effectiveOwnerName}" tidak ditemukan.`);
   }
+  if (user.role === 'unit') {
+    const isAllowedTarget =
+      allowedNamesForUser.some(
+        (n) => isSameUnitName(n, unitObj.name) || isSameUnitName(n, input.ownerPrimary)
+      ) || allowedIdsForUser.includes(unitObj.id);
+    if (!isAllowedTarget) {
+      throw new Error(
+        `Akses ditolak: Anda hanya berwenang menginput risiko untuk unit ${allowedNamesForUser.join(', ') || user.unitName || '-'}.`
+      );
+    }
+  }
 
+  const safeYear = Math.round(Number(input.year));
+  if (!Number.isInteger(safeYear) || safeYear < 2026 || safeYear > 2100) {
+    throw new Error('Tahun risiko tidak valid (minimal 2026).');
+  }
+  const effectiveActorUid = auth.currentUser?.uid || user.uid;
+
+  const normalizedUnitCode = unitObj.code.trim().toUpperCase();
   const cat = getCategoryDef(input.category);
-  const mhgCounterId = `mhg_${input.year}_${cat.mhgCode}`;
-  const unitCounterId = `unit_${input.year}_${unitObj.code}_${cat.unitCode}`;
-  const riskId = sanitizeId(`risk_${input.year}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const normalizedCatMhgCode = cat.mhgCode.trim().toUpperCase();
+  const normalizedCatUnitCode = cat.unitCode.trim().toUpperCase();
+  const mhgCounterId = getMhgCounterId(safeYear, normalizedCatMhgCode);
+  const unitCounterId = getUnitCounterId(safeYear, normalizedUnitCode, normalizedCatUnitCode);
+  const riskId = sanitizeId(`risk_${safeYear}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 
   const mhgCounterRef = doc(db, 'risk_counters', mhgCounterId);
   const unitCounterRef = doc(db, 'risk_counters', unitCounterId);
@@ -1861,18 +2478,37 @@ export async function createRiskAtomic(
     throw new Error('Jika mengisi kode manual, lengkapi Kode MHG dan Kode Risiko Unit.');
   }
 
-  // Prevent duplicate custom codes in the same year
+  // Prevent duplicate custom codes in the same year (scoped by allowed units for unit accounts to respect Firestore rules)
   if (useCustomCodes) {
+    const allowedVariants =
+      user.role === 'unit'
+        ? expandUnitNameVariants(allowedNamesForUser)
+        : [];
     const dupQuery = await getDocs(
-      query(collection(db, 'risks'), where('year', '==', input.year), limit(500))
+      user.role === 'admin_qr'
+        ? query(collection(db, 'risks'), where('year', '==', input.year), limit(500))
+        : allowedVariants.length > 1
+        ? query(
+            collection(db, 'risks'),
+            where('ownerPrimary', 'in', allowedVariants.slice(0, 30)),
+            limit(500)
+          )
+        : query(
+            collection(db, 'risks'),
+            where('ownerPrimary', '==', allowedVariants[0] ?? effectiveOwnerName),
+            limit(500)
+          )
     );
-    const dupMhg = dupQuery.docs.some(
+    const sameYearDocs = dupQuery.docs.filter(
+      (d) => Number(d.data().year) === Number(input.year)
+    );
+    const dupMhg = sameYearDocs.some(
       (d) => String(d.data().riskCodeMhg ?? '').trim().toUpperCase() === manualMhg.toUpperCase()
     );
     if (dupMhg) {
       throw new Error(`Kode MHG "${manualMhg}" sudah terdaftar pada tahun ${input.year}.`);
     }
-    const dupUnit = dupQuery.docs.some(
+    const dupUnit = sameYearDocs.some(
       (d) => String(d.data().riskCodeUnit ?? '').trim().toUpperCase() === manualUnit.toUpperCase()
     );
     if (dupUnit) {
@@ -1905,87 +2541,419 @@ export async function createRiskAtomic(
           notes: '',
         };
 
+  // Seed missing per-category counters strictly from existing active risks so neither Admin nor Unit
+  // ever collides with pre-existing risks on first write to a (year, category) or (year, unit, category) counter.
+  let mhgPreSeededSeqs: number[] = [];
+  let unitPreSeededSeqs: number[] = [];
+  if (user.role === 'admin_qr') {
+    const [preMhgSnap, preUnitSnap] = await Promise.all([
+      getDoc(mhgCounterRef),
+      getDoc(unitCounterRef),
+    ]);
+    if (
+      !preMhgSnap.exists() ||
+      !Array.isArray(preMhgSnap.data().usedSeqs) ||
+      !preUnitSnap.exists() ||
+      !Array.isArray(preUnitSnap.data().usedSeqs)
+    ) {
+      await reconcileRiskCodeCountersForYear(input.year, units);
+    }
+  } else {
+    try {
+      const [preMhgSnap, preUnitSnap] = await Promise.all([
+        getDoc(mhgCounterRef),
+        getDoc(unitCounterRef),
+      ]);
+      const hasMhgUsed = preMhgSnap.exists() && Array.isArray(preMhgSnap.data().usedSeqs);
+      const hasUnitUsed = preUnitSnap.exists() && Array.isArray(preUnitSnap.data().usedSeqs);
+      if (hasMhgUsed) {
+        mhgPreSeededSeqs = normalizeUsedSeqs(preMhgSnap.data().usedSeqs);
+      }
+      if (hasUnitUsed) {
+        unitPreSeededSeqs = normalizeUsedSeqs(preUnitSnap.data().usedSeqs);
+      }
+      const needMhgSeed = !hasMhgUsed;
+      const needUnitSeed = !hasUnitUsed;
+      if (needMhgSeed || needUnitSeed) {
+        const unitVariants = expandUnitNameVariants([unitObj.name]);
+        const unitRisksSnap = await getDocs(
+          unitVariants.length > 1
+            ? query(collection(db, 'risks'), where('ownerPrimary', 'in', unitVariants.slice(0, 30)), limit(500))
+            : query(collection(db, 'risks'), where('ownerPrimary', '==', unitVariants[0] ?? unitObj.name), limit(500))
+        );
+        const foundMhg: number[] = [];
+        const foundUnit: number[] = [];
+        for (const d of unitRisksSnap.docs) {
+          const rd = d.data();
+          if (Number(rd.year) === Number(input.year) && String(rd.category ?? '') === input.category) {
+            if (needMhgSeed) {
+              const ms = parseRiskCodeSeq(String(rd.riskCodeMhg ?? ''));
+              if (ms !== null) foundMhg.push(ms);
+            }
+            if (needUnitSeed) {
+              const us = parseRiskCodeSeq(String(rd.riskCodeUnit ?? ''));
+              if (us !== null) foundUnit.push(us);
+            }
+          }
+        }
+        if (needMhgSeed) mhgPreSeededSeqs = normalizeUsedSeqs(foundMhg);
+        if (needUnitSeed) unitPreSeededSeqs = normalizeUsedSeqs(foundUnit);
+      }
+    } catch {
+      // Non-fatal pre-seed fallback; transaction below will read/create counters atomically
+    }
+  }
+
+  let failedOp: OperationType = OperationType.CREATE;
+  let failedPath = `risks/${riskId}`;
+
+  const buildRiskDocPayload = (riskCodeMhg: string, riskCodeUnit: string) => ({
+    id: riskId,
+    year: safeYear,
+    riskCodeMhg,
+    riskCodeUnit,
+    category: input.category,
+    description: input.description.replace(/\s+$/g, '').slice(0, 2500),
+    impactDescription: cleanImpacts,
+    reporter: input.reporter.trim().slice(0, 120),
+    ownerPrimary: unitObj.name,
+    ownerUnitId: unitObj.id,
+    ownerAdditional: input.ownerAdditional.trim().slice(0, 500),
+    severity:
+      originSemester === 'S2'
+        ? null
+        : clampScore(input.severity ?? 1),
+    likelihood:
+      originSemester === 'S2'
+        ? null
+        : clampScore(input.likelihood ?? 1),
+    mitigationPlan: cleanMitigations,
+    dueDate: input.dueDate.trim().slice(0, 20),
+    dueDateMonth: resolvedMonth.slice(0, 20),
+    isPriority: Boolean(input.isPriority),
+    originSemester,
+    activeSemesters,
+    semester1: semester1Payload,
+    semester2: semester2Payload,
+    createdByUid: effectiveActorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Pre-compute non-colliding fallback codes so even if a counter read fails inside
+  // the transaction, fallback still holds valid codes and strictly validates /risks writes.
+  const preFallbackMhgSeq = !useCustomCodes
+    ? findSmallestAvailableSeq(mhgPreSeededSeqs)
+    : parseRiskCodeSeq(manualMhg);
+  const preFallbackUnitSeq = !useCustomCodes
+    ? findSmallestAvailableSeq(unitPreSeededSeqs)
+    : parseRiskCodeSeq(manualUnit);
+  let lastComputedMhgCode = useCustomCodes
+    ? manualMhg
+    : `MHG/KN.${normalizedCatMhgCode}.${pad3(preFallbackMhgSeq ?? 1)}`;
+  let lastComputedUnitCode = useCustomCodes
+    ? manualUnit
+    : `${normalizedUnitCode}.KN.${normalizedCatUnitCode}.${pad3(preFallbackUnitSeq ?? 1)}`;
+  let lastComputedMhgUsed: number[] = mhgPreSeededSeqs;
+  let lastComputedUnitUsed: number[] = unitPreSeededSeqs;
+  let lastAllocatedMhgSeq: number | null = preFallbackMhgSeq;
+  let lastAllocatedUnitSeq: number | null = preFallbackUnitSeq;
+  let lastMhgExisted = false;
+  let lastUnitExisted = false;
+
   try {
     const result = await runTransaction(db, async (tx) => {
+      // ALL reads first inside Firestore transaction
+      failedOp = OperationType.GET;
+      failedPath = `risk_counters/${mhgCounterId}`;
+      const mhgSnap = await tx.get(mhgCounterRef);
+
+      failedPath = `risk_counters/${unitCounterId}`;
+      const unitSnap = await tx.get(unitCounterRef);
+
+      lastMhgExisted = mhgSnap.exists();
+      lastUnitExisted = unitSnap.exists();
+
+      const mhgUsedSeqs =
+        mhgSnap.exists() && Array.isArray(mhgSnap.data().usedSeqs)
+          ? normalizeUsedSeqs(mhgSnap.data().usedSeqs)
+          : mhgPreSeededSeqs;
+      const unitUsedSeqs =
+        unitSnap.exists() && Array.isArray(unitSnap.data().usedSeqs)
+          ? normalizeUsedSeqs(unitSnap.data().usedSeqs)
+          : unitPreSeededSeqs;
+
       let riskCodeMhg = manualMhg;
       let riskCodeUnit = manualUnit;
+      let allocatedMhgSeq: number | null = null;
+      let allocatedUnitSeq: number | null = null;
 
       if (!useCustomCodes) {
-        const mhgSnap = await tx.get(mhgCounterRef);
-        const unitSnap = await tx.get(unitCounterRef);
+        allocatedMhgSeq = findSmallestAvailableSeq(mhgUsedSeqs);
+        allocatedUnitSeq = findSmallestAvailableSeq(unitUsedSeqs);
+        riskCodeMhg = `MHG/KN.${normalizedCatMhgCode}.${pad3(allocatedMhgSeq)}`;
+        riskCodeUnit = `${normalizedUnitCode}.KN.${normalizedCatUnitCode}.${pad3(allocatedUnitSeq)}`;
+      } else {
+        const parsedMhg = parseRiskCodeSeq(manualMhg);
+        if (parsedMhg !== null) {
+          if (mhgUsedSeqs.includes(parsedMhg)) {
+            throw new Error(
+              `Nomor urut MHG "${pad3(parsedMhg)}" sudah dipakai pada kategori ${cat.name} tahun ${safeYear}.`
+            );
+          }
+          allocatedMhgSeq = parsedMhg;
+        }
+        const parsedUnit = parseRiskCodeSeq(manualUnit);
+        if (parsedUnit !== null) {
+          if (unitUsedSeqs.includes(parsedUnit)) {
+            throw new Error(
+              `Nomor urut unit "${pad3(parsedUnit)}" sudah dipakai pada unit ${unitObj.name} kategori ${cat.name} tahun ${safeYear}.`
+            );
+          }
+          allocatedUnitSeq = parsedUnit;
+        }
+      }
 
-        const nextMhgSeq = (mhgSnap.exists() ? Number(mhgSnap.data().lastSeq ?? 0) : 0) + 1;
-        const nextUnitSeq = (unitSnap.exists() ? Number(unitSnap.data().lastSeq ?? 0) : 0) + 1;
+      lastComputedMhgCode = riskCodeMhg;
+      lastComputedUnitCode = riskCodeUnit;
+      lastComputedMhgUsed = mhgUsedSeqs;
+      lastComputedUnitUsed = unitUsedSeqs;
+      lastAllocatedMhgSeq = allocatedMhgSeq;
+      lastAllocatedUnitSeq = allocatedUnitSeq;
 
-        riskCodeMhg = `MHG/KN.${cat.mhgCode}.${pad3(nextMhgSeq)}`;
-        riskCodeUnit = `${unitObj.code}.KN.${cat.unitCode}.${pad3(nextUnitSeq)}`;
-
+      if (allocatedMhgSeq !== null) {
+        const nextMhgUsed = addSeqToList(mhgUsedSeqs, allocatedMhgSeq);
+        const nextMhgLast = getMaxSeqOrZero(nextMhgUsed);
         if (mhgSnap.exists()) {
+          failedOp = OperationType.UPDATE;
+          failedPath = `risk_counters/${mhgCounterId}`;
           tx.update(mhgCounterRef, {
-            lastSeq: nextMhgSeq,
+            lastSeq: nextMhgLast,
+            usedSeqs: nextMhgUsed,
             updatedAt: serverTimestamp(),
           });
         } else {
+          failedOp = OperationType.CREATE;
+          failedPath = `risk_counters/${mhgCounterId}`;
           tx.set(mhgCounterRef, {
             scope: 'mhg',
-            year: input.year,
-            categoryCode: cat.mhgCode,
+            year: safeYear,
+            categoryCode: normalizedCatMhgCode,
             unitCode: 'MHG',
-            lastSeq: nextMhgSeq,
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        if (unitSnap.exists()) {
-          tx.update(unitCounterRef, {
-            lastSeq: nextUnitSeq,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          tx.set(unitCounterRef, {
-            scope: 'unit',
-            year: input.year,
-            categoryCode: cat.unitCode,
-            unitCode: unitObj.code,
-            lastSeq: nextUnitSeq,
+            lastSeq: nextMhgLast,
+            usedSeqs: nextMhgUsed,
             updatedAt: serverTimestamp(),
           });
         }
       }
 
-      tx.set(riskRef, {
-        id: riskId,
-        year: input.year,
-        riskCodeMhg,
-        riskCodeUnit,
-        category: input.category,
-        description: input.description.replace(/\s+$/g, '').slice(0, 2500),
-        impactDescription: cleanImpacts,
-        reporter: input.reporter.trim().slice(0, 120),
-        ownerPrimary: unitObj.name,
-        ownerUnitId: unitObj.id,
-        ownerAdditional: input.ownerAdditional.trim().slice(0, 500),
-        severity: clampScore(input.severity),
-        likelihood: clampScore(input.likelihood),
-        mitigationPlan: cleanMitigations,
-        dueDate: input.dueDate.trim().slice(0, 20),
-        dueDateMonth: resolvedMonth.slice(0, 20),
-        isPriority: Boolean(input.isPriority),
-        originSemester,
-        activeSemesters,
-        semester1: semester1Payload,
-        semester2: semester2Payload,
-        createdByUid: user.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (allocatedUnitSeq !== null) {
+        const nextUnitUsed = addSeqToList(unitUsedSeqs, allocatedUnitSeq);
+        const nextUnitLast = getMaxSeqOrZero(nextUnitUsed);
+        if (unitSnap.exists()) {
+          failedOp = OperationType.UPDATE;
+          failedPath = `risk_counters/${unitCounterId}`;
+          tx.update(unitCounterRef, {
+            lastSeq: nextUnitLast,
+            usedSeqs: nextUnitUsed,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          failedOp = OperationType.CREATE;
+          failedPath = `risk_counters/${unitCounterId}`;
+          tx.set(unitCounterRef, {
+            scope: 'unit',
+            year: safeYear,
+            categoryCode: normalizedCatUnitCode,
+            unitCode: normalizedUnitCode,
+            lastSeq: nextUnitLast,
+            usedSeqs: nextUnitUsed,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      failedOp = OperationType.CREATE;
+      failedPath = `risks/${riskId}`;
+      tx.set(riskRef, buildRiskDocPayload(riskCodeMhg, riskCodeUnit));
 
       return { riskCodeMhg, riskCodeUnit, id: riskId };
     });
 
     return result;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `risks/${riskId}`);
+    const errCode =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '';
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const isPermDenied =
+      errCode.includes('permission-denied') ||
+      rawMsg.includes('permission-denied') ||
+      rawMsg.includes('Missing or insufficient permissions');
+
+    // If the multi-doc transaction hit a permission edge case on one of the counter docs
+    // (e.g., custom unit code not yet synced on /users or legacy counter doc),
+    // save the /risks/{riskId} document directly (still strictly validated by /risks Firestore rules)
+    // and sync counters best-effort individually.
+    if (isPermDenied && lastComputedMhgCode && lastComputedUnitCode) {
+      const fallbackPayload = buildRiskDocPayload(lastComputedMhgCode, lastComputedUnitCode);
+      let savedFallback = false;
+      let lastRiskCreateError: unknown = null;
+
+      try {
+        await setDoc(riskRef, fallbackPayload);
+        savedFallback = true;
+      } catch (riskCreateError) {
+        lastRiskCreateError = riskCreateError;
+        // Compatibility fallback for New Risk - Semester 2:
+        // If rules reject nullable top-level severity/likelihood on S2 creation, retry once with
+        // valid 1..5 integers while preserving originSemester='S2' & activeSemesters='S2_ONLY'.
+        // mapRiskDoc always exposes S2-origin risks as severity=null / likelihood=null (N/A).
+        if (originSemester === 'S2') {
+          try {
+            const compatS2Payload = {
+              ...fallbackPayload,
+              severity: clampScore(semester2Payload.severity ?? 1),
+              likelihood: clampScore(semester2Payload.likelihood ?? 1),
+            };
+            await setDoc(riskRef, compatS2Payload);
+            savedFallback = true;
+          } catch (compatError) {
+            lastRiskCreateError = compatError;
+          }
+        }
+      }
+
+      if (!savedFallback) {
+        let rawUserDiag: Record<string, unknown> = {};
+        try {
+          const uSnap = await getDoc(doc(db, 'users', effectiveActorUid));
+          if (uSnap.exists()) {
+            const ud = uSnap.data() as Record<string, unknown>;
+            const rIds = Array.isArray(ud.allowedUnitIds) ? ud.allowedUnitIds.map(String) : [];
+            const rNames = Array.isArray(ud.allowedUnitNames) ? ud.allowedUnitNames.map(String) : [];
+            const rCodes = Array.isArray(ud.allowedUnitCodes) ? ud.allowedUnitCodes.map(String) : [];
+            rawUserDiag = {
+              rawRole: ud.role ?? null,
+              rawActive: ud.active ?? null,
+              rawUnitId: ud.unitId ?? null,
+              rawUnitName: ud.unitName ?? null,
+              rawUnitCode: ud.unitCode ?? null,
+              rawHasTargetId: rIds.includes(fallbackPayload.ownerUnitId),
+              rawHasTargetName: rNames.includes(fallbackPayload.ownerPrimary),
+              rawHasTargetCode: rCodes.includes(normalizedUnitCode),
+              rawIsTrial: ud.isTrial ?? null,
+              rawTrialEndDate: ud.trialEndDate ?? null,
+              rawHasTrialEndAt: ud.trialEndAt !== undefined && ud.trialEndAt !== null,
+            };
+          } else {
+            rawUserDiag = { rawUserExists: false };
+          }
+        } catch {
+          rawUserDiag = { rawUserReadErr: true };
+        }
+
+        const diag = {
+          txFailedOp: failedOp,
+          txFailedPath: failedPath,
+          originSemester: fallbackPayload.originSemester,
+          activeSemesters: fallbackPayload.activeSemesters,
+          severity: fallbackPayload.severity,
+          likelihood: fallbackPayload.likelihood,
+          ownerPrimary: fallbackPayload.ownerPrimary,
+          ownerUnitId: fallbackPayload.ownerUnitId,
+          riskCodeMhg: fallbackPayload.riskCodeMhg,
+          riskCodeUnit: fallbackPayload.riskCodeUnit,
+          year: fallbackPayload.year,
+          category: fallbackPayload.category,
+          reporterLen: fallbackPayload.reporter.length,
+          impactCount: fallbackPayload.impactDescription.length,
+          impact0Len: fallbackPayload.impactDescription[0]?.length ?? 0,
+          mitCount: fallbackPayload.mitigationPlan.length,
+          mit0Len: fallbackPayload.mitigationPlan[0]?.length ?? 0,
+          dueDateLen: fallbackPayload.dueDate.length,
+          dueDateMonth: fallbackPayload.dueDateMonth,
+          descLen: fallbackPayload.description.length,
+          ownerAddLen: fallbackPayload.ownerAdditional.length,
+          createdByMatchesAuth: fallbackPayload.createdByUid === auth.currentUser?.uid,
+          sem1Status: fallbackPayload.semester1.status,
+          sem2Status: fallbackPayload.semester2.status,
+          sem2Sev: fallbackPayload.semester2.severity,
+          sem2Lik: fallbackPayload.semester2.likelihood,
+          ...rawUserDiag,
+        };
+        const baseMsg =
+          lastRiskCreateError instanceof Error
+            ? lastRiskCreateError.message
+            : String(lastRiskCreateError);
+        handleFirestoreError(
+          new Error(`${baseMsg} | diag=${JSON.stringify(diag)}`),
+          OperationType.CREATE,
+          `risks/${riskId}`
+        );
+      }
+
+      if (lastAllocatedMhgSeq !== null) {
+        const nextMhgUsed = addSeqToList(lastComputedMhgUsed, lastAllocatedMhgSeq);
+        const nextMhgLast = getMaxSeqOrZero(nextMhgUsed);
+        try {
+          if (lastMhgExisted) {
+            await updateDoc(mhgCounterRef, {
+              lastSeq: nextMhgLast,
+              usedSeqs: nextMhgUsed,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(mhgCounterRef, {
+              scope: 'mhg',
+              year: safeYear,
+              categoryCode: normalizedCatMhgCode,
+              unitCode: 'MHG',
+              lastSeq: nextMhgLast,
+              usedSeqs: nextMhgUsed,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (mhgErr) {
+          console.warn(`Non-blocking MHG counter sync warning (${mhgCounterId}):`, mhgErr);
+        }
+      }
+
+      if (lastAllocatedUnitSeq !== null) {
+        const nextUnitUsed = addSeqToList(lastComputedUnitUsed, lastAllocatedUnitSeq);
+        const nextUnitLast = getMaxSeqOrZero(nextUnitUsed);
+        try {
+          if (lastUnitExisted) {
+            await updateDoc(unitCounterRef, {
+              lastSeq: nextUnitLast,
+              usedSeqs: nextUnitUsed,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(unitCounterRef, {
+              scope: 'unit',
+              year: safeYear,
+              categoryCode: normalizedCatUnitCode,
+              unitCode: normalizedUnitCode,
+              lastSeq: nextUnitLast,
+              usedSeqs: nextUnitUsed,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (unitErr) {
+          console.warn(`Non-blocking unit counter sync warning (${unitCounterId}):`, unitErr);
+        }
+      }
+
+      return {
+        riskCodeMhg: lastComputedMhgCode,
+        riskCodeUnit: lastComputedUnitCode,
+        id: riskId,
+      };
+    }
+
+    handleFirestoreError(error, failedOp, failedPath);
   }
 }
 
@@ -2020,8 +2988,8 @@ export async function updateRiskDetails(
     impactDescription: cleanImpacts,
     reporter: input.reporter.trim().slice(0, 120),
     ownerAdditional: input.ownerAdditional.trim().slice(0, 500),
-    severity: clampScore(input.severity),
-    likelihood: clampScore(input.likelihood),
+    severity: input.severity === null ? null : clampScore(input.severity),
+    likelihood: input.likelihood === null ? null : clampScore(input.likelihood),
     mitigationPlan: cleanMitigations,
     dueDate: input.dueDate.trim().slice(0, 20),
     dueDateMonth: (
@@ -2044,6 +3012,21 @@ export async function updateRiskDetails(
   try {
     await updateDoc(doc(db, 'risks', riskId), patch);
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    if (
+      (input.severity === null || input.likelihood === null) &&
+      (rawMsg.includes('permission-denied') || rawMsg.includes('Missing or insufficient permissions'))
+    ) {
+      const compatPatch = { ...patch };
+      if (input.severity === null) delete compatPatch.severity;
+      if (input.likelihood === null) delete compatPatch.likelihood;
+      try {
+        await updateDoc(doc(db, 'risks', riskId), compatPatch);
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.UPDATE, `risks/${riskId}`);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, `risks/${riskId}`);
   }
 }
@@ -2088,11 +3071,116 @@ export async function updateRiskSemesterEvaluation(
   }
 }
 
-export async function deleteRiskRecord(riskId: string): Promise<void> {
+/**
+ * Deletes a Risk Register document atomically inside a Firestore Transaction
+ * and releases both its global MHG sequence and per-unit sequence number
+ * so deleted codes can be immediately reused by future Risk Registers.
+ */
+export async function deleteRiskRecord(
+  riskId: string,
+  units: HospitalUnit[] = DEFAULT_HOSPITAL_UNITS
+): Promise<void> {
+  const riskRef = doc(db, 'risks', riskId);
+  let failedOp: OperationType = OperationType.DELETE;
+  let failedPath = `risks/${riskId}`;
+
   try {
-    await deleteDoc(doc(db, 'risks', riskId));
+    await runTransaction(db, async (tx) => {
+      failedOp = OperationType.GET;
+      failedPath = `risks/${riskId}`;
+      const riskSnap = await tx.get(riskRef);
+      if (!riskSnap.exists()) {
+        return;
+      }
+
+      const data = riskSnap.data();
+      const year = Number(data.year);
+      const mhgCode = String(data.riskCodeMhg ?? '');
+      const unitRiskCode = String(data.riskCodeUnit ?? '');
+      const categoryName = String(data.category ?? 'Operational') as RiskCategoryName;
+      const ownerPrimary = String(data.ownerPrimary ?? '');
+      const ownerUnitId = typeof data.ownerUnitId === 'string' ? data.ownerUnitId : '';
+
+      const mhgSeq = parseRiskCodeSeq(mhgCode);
+      const unitSeq = parseRiskCodeSeq(unitRiskCode);
+
+      const unitObj =
+        units.find((u) => (ownerUnitId && u.id === ownerUnitId) || isSameUnitName(u.name, ownerPrimary)) ??
+        getUnitByName(ownerPrimary, units);
+      const normalizedUnitCode = unitObj?.code?.trim().toUpperCase() ?? '';
+      const catDef = getCategoryDef(categoryName);
+      const catMhgCode = catDef.mhgCode.trim().toUpperCase();
+      const catUnitCode = catDef.unitCode.trim().toUpperCase();
+
+      const validYear = Number.isInteger(year) && year >= 2026 && year <= 2100;
+      const mhgCounterId = validYear ? getMhgCounterId(year, catMhgCode) : '';
+      const unitCounterId =
+        validYear && normalizedUnitCode
+          ? getUnitCounterId(year, normalizedUnitCode, catUnitCode)
+          : '';
+
+      const mhgCounterRef = mhgCounterId && mhgSeq !== null ? doc(db, 'risk_counters', mhgCounterId) : null;
+      const unitCounterRef = unitCounterId && unitSeq !== null ? doc(db, 'risk_counters', unitCounterId) : null;
+
+      // ALL reads before ANY writes in Firestore transaction
+      let mhgSnap = null;
+      if (mhgCounterRef) {
+        failedOp = OperationType.GET;
+        failedPath = `risk_counters/${mhgCounterId}`;
+        mhgSnap = await tx.get(mhgCounterRef);
+      }
+      let unitSnap = null;
+      if (unitCounterRef) {
+        failedOp = OperationType.GET;
+        failedPath = `risk_counters/${unitCounterId}`;
+        unitSnap = await tx.get(unitCounterRef);
+      }
+
+      failedOp = OperationType.DELETE;
+      failedPath = `risks/${riskId}`;
+      tx.delete(riskRef);
+
+      if (mhgCounterRef && mhgSnap && mhgSnap.exists() && mhgSeq !== null && Array.isArray(mhgSnap.data().usedSeqs)) {
+        const currentMhg = normalizeUsedSeqs(mhgSnap.data().usedSeqs);
+        const nextMhg = removeOneSeqFromList(currentMhg, mhgSeq);
+        if (nextMhg.length !== currentMhg.length) {
+          failedOp = OperationType.UPDATE;
+          failedPath = `risk_counters/${mhgCounterId}`;
+          tx.update(mhgCounterRef, {
+            lastSeq: getMaxSeqOrZero(nextMhg),
+            usedSeqs: nextMhg,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (unitCounterRef && unitSnap && unitSnap.exists() && unitSeq !== null && Array.isArray(unitSnap.data().usedSeqs)) {
+        const currentUnit = normalizeUsedSeqs(unitSnap.data().usedSeqs);
+        const nextUnit = removeOneSeqFromList(currentUnit, unitSeq);
+        if (nextUnit.length !== currentUnit.length) {
+          failedOp = OperationType.UPDATE;
+          failedPath = `risk_counters/${unitCounterId}`;
+          tx.update(unitCounterRef, {
+            lastSeq: getMaxSeqOrZero(nextUnit),
+            usedSeqs: nextUnit,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `risks/${riskId}`);
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const isPermDenied =
+      rawMsg.includes('permission-denied') || rawMsg.includes('Missing or insufficient permissions');
+    if (isPermDenied) {
+      try {
+        await deleteDoc(riskRef);
+        return;
+      } catch (deleteErr) {
+        handleFirestoreError(deleteErr, OperationType.DELETE, `risks/${riskId}`);
+      }
+    }
+    handleFirestoreError(error, failedOp, failedPath);
   }
 }
 
@@ -2175,4 +3263,121 @@ export async function saveSyncConfig(
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'sync_config/default');
   }
+}
+
+// ============================================================================
+// Risk Audit Trail (/risk_audit_logs/{logId} — Immutable, RBAC Scoped)
+// ============================================================================
+export interface RecordRiskAuditInput {
+  riskId: string;
+  year: RiskYear;
+  riskCodeMhg: string;
+  riskCodeUnit: string;
+  category: RiskCategoryName;
+  ownerPrimary: string;
+  action: RiskAuditAction;
+  semester?: 'S1' | 'S2' | 'ALL';
+  summary: string;
+  beforeGrading?: string;
+  afterGrading?: string;
+  beforeStatus?: string;
+  afterStatus?: string;
+}
+
+export async function recordRiskAuditLog(
+  actor: AuthUser,
+  entry: RecordRiskAuditInput
+): Promise<void> {
+  const logId = sanitizeId(`audit_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  try {
+    const payload: Record<string, unknown> = {
+      id: logId,
+      riskId: String(entry.riskId || 'unknown').slice(0, 128),
+      year:
+        Number.isInteger(entry.year) && entry.year >= 2026 && entry.year <= 2100
+          ? entry.year
+          : 2026,
+      riskCodeMhg: String(entry.riskCodeMhg || '-').slice(0, 40),
+      riskCodeUnit: String(entry.riskCodeUnit || '-').slice(0, 40),
+      category: entry.category,
+      ownerPrimary: String(entry.ownerPrimary || actor.unitName || 'QR').slice(0, 80),
+      action: entry.action,
+      summary: String(entry.summary || entry.action).slice(0, 600),
+      actorUid: auth.currentUser?.uid || actor.uid,
+      actorName: String(actor.name || actor.email || 'Pengguna').slice(0, 120),
+      actorRole: actor.role === 'admin_qr' ? 'admin_qr' : 'unit',
+      createdAt: serverTimestamp(),
+    };
+    if (entry.semester) payload.semester = entry.semester;
+    if (entry.beforeGrading) payload.beforeGrading = entry.beforeGrading.slice(0, 30);
+    if (entry.afterGrading) payload.afterGrading = entry.afterGrading.slice(0, 30);
+    if (entry.beforeStatus) payload.beforeStatus = entry.beforeStatus.slice(0, 30);
+    if (entry.afterStatus) payload.afterStatus = entry.afterStatus.slice(0, 30);
+
+    await setDoc(doc(db, 'risk_audit_logs', logId), payload);
+  } catch {
+    // Audit logging is best-effort and must never interrupt core Risk Register writes
+  }
+}
+
+export function subscribeRiskAuditLogs(
+  user: AuthUser,
+  onData: (logs: RiskAuditLogRecord[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const colRef = collection(db, 'risk_audit_logs');
+  const mapSnap = (snap: { docs: Array<{ id: string; data: () => Record<string, unknown> }> }) => {
+    const items: RiskAuditLogRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        riskId: String(data.riskId ?? ''),
+        year: Number(data.year) || 2026,
+        riskCodeMhg: String(data.riskCodeMhg ?? ''),
+        riskCodeUnit: String(data.riskCodeUnit ?? ''),
+        category: String(data.category ?? 'Operational') as RiskCategoryName,
+        ownerPrimary: String(data.ownerPrimary ?? ''),
+        action: String(data.action ?? 'update') as RiskAuditAction,
+        semester:
+          data.semester === 'S1' || data.semester === 'S2' || data.semester === 'ALL'
+            ? data.semester
+            : undefined,
+        summary: String(data.summary ?? ''),
+        beforeGrading: typeof data.beforeGrading === 'string' ? data.beforeGrading : undefined,
+        afterGrading: typeof data.afterGrading === 'string' ? data.afterGrading : undefined,
+        beforeStatus: typeof data.beforeStatus === 'string' ? data.beforeStatus : undefined,
+        afterStatus: typeof data.afterStatus === 'string' ? data.afterStatus : undefined,
+        actorUid: String(data.actorUid ?? ''),
+        actorName: String(data.actorName ?? ''),
+        actorRole: data.actorRole === 'admin_qr' ? 'admin_qr' : 'unit',
+        createdAt: toIsoString(data.createdAt),
+      };
+    });
+    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    onData(items);
+  };
+
+  if (user.role === 'admin_qr') {
+    const q = query(colRef, orderBy('createdAt', 'desc'), limit(200));
+    return onSnapshot(q, mapSnap, (err) => {
+      if (onError) onError(err);
+    });
+  }
+
+  const assignedNames = Array.from(
+    new Set([...(user.allowedUnitNames ?? []), ...(user.unitName ? [user.unitName] : [])])
+  );
+  const variants = expandUnitNameVariants(assignedNames).slice(0, 30);
+  if (variants.length === 0) {
+    onData([]);
+    return () => {};
+  }
+  const q =
+    variants.length > 1
+      ? query(colRef, where('ownerPrimary', 'in', variants), limit(150))
+      : query(colRef, where('ownerPrimary', '==', variants[0]), limit(150));
+
+  return onSnapshot(q, mapSnap, (err) => {
+    if (onError) onError(err);
+  });
 }

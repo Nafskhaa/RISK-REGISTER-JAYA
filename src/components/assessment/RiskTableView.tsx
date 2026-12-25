@@ -12,6 +12,9 @@ import {
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   AuthUser,
@@ -21,8 +24,9 @@ import {
   RiskGrading,
   RiskItem,
   RiskYear,
-  calculateScore,
+  compareRisksByCode,
   formatOwnerAdditionalUnitsOnly,
+  getInherentScore,
   getRiskGrading,
   getSemesterRelation,
   isNewSemester2Risk,
@@ -30,6 +34,7 @@ import {
   isVisibleInSemester,
   normalizeDueMonthName,
   resolveActiveEvaluation,
+  resolveEffectiveRiskGrading,
 } from '../../types/risk';
 import { GradingBadge, ScorePill, StatusLabel } from '../ui/RiskBadges';
 import { RichListRenderer } from '../ui/RichListRenderer';
@@ -53,6 +58,12 @@ interface RiskTableViewProps {
   onDeleteRisk: (riskId: string) => void;
   onToast: (msg: string) => void;
   isReadOnly?: boolean;
+  filterPreset?: {
+    nonce: number;
+    period?: 'ALL' | 'S1' | 'S2';
+    level?: 'ALL' | RiskGrading;
+    status?: 'ALL' | EvaluationStatus;
+  } | null;
 }
 
 export const RiskTableView: React.FC<RiskTableViewProps> = ({
@@ -70,6 +81,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
   onDeleteRisk,
   onToast,
   isReadOnly = false,
+  filterPreset = null,
 }) => {
   const [periodTab, setPeriodTab] = useState<'ALL' | 'S1' | 'S2'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -77,8 +89,19 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
   const [levelFilter, setLevelFilter] = useState<'ALL' | RiskGrading>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EvaluationStatus>('ALL');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'PRIORITY' | 'NON_PRIORITY'>('ALL');
+  const [codeSort, setCodeSort] = useState<'DEFAULT' | 'ASC' | 'DESC'>('DEFAULT');
   const [pageSize, setPageSize] = useState<number>(25);
   const [currentPage, setCurrentPage] = useState<number>(1);
+
+  useEffect(() => {
+    if (!filterPreset) return;
+    if (filterPreset.period) setPeriodTab(filterPreset.period);
+    if (filterPreset.level !== undefined) setLevelFilter(filterPreset.level);
+    if (filterPreset.status !== undefined) setStatusFilter(filterPreset.status);
+    setCategoryFilter('ALL');
+    setSearchQuery('');
+    setCurrentPage(1);
+  }, [filterPreset]);
 
   // Column visibility popover
   const [colMenuOpen, setColMenuOpen] = useState(false);
@@ -98,6 +121,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
   const colMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isAdmin = user.role === 'admin_qr';
+  const canSwitchUnit = isAdmin || units.length > 1;
   const isGrandMaster = isAdmin && selectedUnit === 'ALL';
 
   useEffect(() => {
@@ -127,7 +151,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
 
   const displayedRisks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return yearRisks.filter((r) => {
+    const filtered = yearRisks.filter((r) => {
       if (mode === 'priority' && !r.isPriority) return false;
       if (mode === 'all') {
         if (priorityFilter === 'PRIORITY' && !r.isPriority) return false;
@@ -138,8 +162,10 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
       if (periodTab === 'S2' && !isVisibleInSemester(r, 'S2')) return false;
       if (categoryFilter !== 'ALL' && r.category !== categoryFilter) return false;
 
-      const grading = getRiskGrading(calculateScore(r.severity, r.likelihood));
-      if (levelFilter !== 'ALL' && grading !== levelFilter) return false;
+      if (levelFilter !== 'ALL') {
+        const eff = resolveEffectiveRiskGrading(r, periodTab);
+        if (eff.isNa || eff.grading !== levelFilter) return false;
+      }
 
       if (statusFilter !== 'ALL') {
         const evalView = resolveActiveEvaluation(r, periodTab);
@@ -147,6 +173,13 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
       }
 
       if (q) {
+        const rel = getSemesterRelation(r);
+        const relHint =
+          rel === 'new_s2'
+            ? 'new risk semester 2 baru sem 2'
+            : rel === 'continuing'
+            ? 'carry forward berlanjut'
+            : 'hanya semester 1';
         const haystack = [
           r.riskCodeMhg,
           r.riskCodeUnit,
@@ -160,7 +193,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
           r.dueDate ?? '',
           normalizeDueMonthName(r.dueDateMonth),
           r.dueDateMonth,
-          isNewSemester2Risk(r) ? 'new risk semester 2 baru sem 2' : '',
+          relHint,
         ]
           .join(' ')
           .toLowerCase();
@@ -169,6 +202,15 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
 
       return true;
     });
+
+    if (codeSort !== 'DEFAULT') {
+      const sortField = isGrandMaster ? 'mhg' : 'unit';
+      return [...filtered].sort((a, b) =>
+        compareRisksByCode(a, b, codeSort === 'DESC' ? 'desc' : 'asc', sortField)
+      );
+    }
+
+    return filtered;
   }, [
     yearRisks,
     mode,
@@ -180,9 +222,10 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
     levelFilter,
     statusFilter,
     searchQuery,
+    codeSort,
   ]);
 
-  // Reset pagination whenever filters change
+  // Reset pagination whenever filters or sort change
   useEffect(() => {
     setCurrentPage(1);
   }, [
@@ -192,6 +235,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
     levelFilter,
     statusFilter,
     priorityFilter,
+    codeSort,
     selectedUnit,
     selectedYear,
     pageSize,
@@ -224,9 +268,10 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
     let moderate = 0;
     let low = 0;
     for (const r of base) {
-      const g = getRiskGrading(calculateScore(r.severity, r.likelihood));
-      if (g === 'HIGH') high++;
-      else if (g === 'MODERATE') moderate++;
+      const eff = resolveEffectiveRiskGrading(r, periodTab);
+      if (eff.isNa) continue;
+      if (eff.grading === 'HIGH') high++;
+      else if (eff.grading === 'MODERATE') moderate++;
       else low++;
     }
     return { all: base.length, HIGH: high, MODERATE: moderate, LOW: low };
@@ -290,15 +335,15 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Header & Complete TOP Controls Card */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-4">
+      <div className="rounded-2xl bg-mhkn-page-banner p-5 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">
+            <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
               {mode === 'priority'
                 ? `Risk Assessment Priority — ${selectedYear}`
                 : `Risk Assessment All — ${selectedYear}`}
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-sky-100/95 mt-0.5">
               {isGrandMaster
                 ? 'Terintegrasi Semester 1 & Semester 2 (termasuk risiko baru Sem 2) seluruh rumah sakit.'
                 : `Daftar risiko unit ${selectedUnit} — terintegrasi Semester 1 & Semester 2.`}
@@ -312,7 +357,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
               <button
                 type="button"
                 onClick={() => setColMenuOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#00529B]/40 hover:bg-white transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#004B87] transition-colors"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5 text-[#00529B]" />
                 <span>Kolom</span>
@@ -356,7 +401,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             <button
               type="button"
               onClick={handleExportFilteredExcel}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#009E60]/50 hover:text-[#00864C] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#007A44] transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="h-3.5 w-3.5 text-[#009E60]" />
               <span>Export Excel</span>
@@ -366,7 +411,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
               type="button"
               disabled={exportingPdf}
               onClick={() => void handleExportFilteredPdf()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#00529B]/50 hover:text-[#00529B] transition-colors whitespace-nowrap disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#004B87] transition-colors whitespace-nowrap disabled:opacity-60"
             >
               <FileText className="h-3.5 w-3.5 text-[#00529B]" />
               <span>{exportingPdf ? 'Membuat PDF...' : 'Export PDF'}</span>
@@ -376,9 +421,9 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
               <button
                 type="button"
                 onClick={() => onAddRisk(mode === 'priority')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2 text-xs font-semibold text-white shadow-xs transition-all whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#008A48] to-[#00A658] hover:from-[#00783E] hover:to-[#00934D] px-5 py-2.5 text-xs sm:text-[13px] font-extrabold tracking-wide text-white border border-white/40 shadow-[0_6px_18px_rgba(4,24,60,0.3)] hover:shadow-[0_10px_24px_rgba(4,24,60,0.38)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 whitespace-nowrap"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4 stroke-[2.75]" />
                 <span>{mode === 'priority' ? 'Tambah Priority' : 'Tambah Risiko'}</span>
               </button>
             )}
@@ -386,8 +431,8 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
         </div>
 
         {/* Period Tabs (Semua / Semester 1 / Semester 2) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
-          <div className="inline-flex flex-wrap items-center rounded-xl bg-slate-100 p-1 gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/20">
+          <div className="inline-flex flex-wrap items-center rounded-xl bg-[#052960]/40 border border-white/20 p-1 gap-1">
             {(
               [
                 { id: 'ALL', label: `Semua Periode (${periodCounts.all})` },
@@ -401,10 +446,10 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                   key={tab.id}
                   type="button"
                   onClick={() => setPeriodTab(tab.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap tabular-nums ${
                     active
-                      ? 'bg-mayapada-gradient text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-[#073882] font-bold shadow-[0_3px_10px_rgba(4,24,60,0.28)]'
+                      : 'text-white/90 hover:bg-white/15 hover:text-white'
                   }`}
                 >
                   {tab.label}
@@ -414,7 +459,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
           </div>
 
           {periodCounts.newS2 > 0 && (
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-semibold text-[#00864C]">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-white/80 px-2.5 py-1 text-[11px] font-bold text-[#007A44] shadow-xs">
               <span>New Risk - Semester 2:</span>
               <strong className="font-mono">{periodCounts.newS2}</strong>
             </span>
@@ -423,14 +468,14 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
 
         {/* Search & Dropdown Filters */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
-          <div className={`${isAdmin ? 'lg:col-span-4' : 'lg:col-span-5'} relative`}>
-            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <div className={`${canSwitchUnit ? 'lg:col-span-4' : 'lg:col-span-5'} relative`}>
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Cari kode risiko, deskripsi, dampak, mitigasi..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-8 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-white/80 bg-white pl-9 pr-8 py-2 text-xs text-slate-800 placeholder:text-slate-400 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -444,12 +489,12 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             )}
           </div>
 
-          <div className={isAdmin ? 'lg:col-span-3' : 'lg:col-span-3'}>
+          <div className={canSwitchUnit ? 'lg:col-span-3' : 'lg:col-span-3'}>
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter Risk Category"
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
+              className="w-full rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
             >
               <option value="ALL">Semua 8 Kategori</option>
               {RISK_CATEGORIES.map((c) => (
@@ -460,13 +505,13 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             </select>
           </div>
 
-          {isAdmin && (
+          {canSwitchUnit && (
             <div className="lg:col-span-2">
               <select
                 value={selectedUnit}
                 onChange={(e) => onSelectUnit(e.target.value)}
                 aria-label="Filter Unit MHKN"
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
+                className="w-full rounded-xl border border-white/80 bg-white px-3 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
               >
                 <option value="ALL">Semua Unit</option>
                 {units.map((u) => (
@@ -478,17 +523,18 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             </div>
           )}
 
-          <div className={isAdmin ? 'lg:col-span-3' : 'lg:col-span-4'}>
+          <div className={canSwitchUnit ? 'lg:col-span-3' : 'lg:col-span-4'}>
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as 'ALL' | EvaluationStatus)}
                 aria-label="Filter Status Evaluasi"
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
+                className="w-full rounded-xl border border-white/80 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
               >
                 <option value="ALL">Semua Status</option>
                 <option value="Belum Dievaluasi">Belum Dievaluasi</option>
                 <option value="On Progress">On Progress</option>
+                <option value="Not Yet">Not Yet</option>
                 <option value="Done">Done</option>
                 <option value="Closed">Closed</option>
               </select>
@@ -500,15 +546,15 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                     setPriorityFilter(e.target.value as 'ALL' | 'PRIORITY' | 'NON_PRIORITY')
                   }
                   aria-label="Filter Priority"
-                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
+                  className="w-full rounded-xl border border-white/80 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
                 >
                   <option value="ALL">Semua Prioritas</option>
                   <option value="PRIORITY">★ Priority Saja</option>
                   <option value="NON_PRIORITY">Non-Priority</option>
                 </select>
               ) : (
-                <div className="rounded-xl bg-yellow-50 border border-yellow-200 px-2.5 py-2 text-xs font-semibold text-yellow-900 flex items-center justify-center gap-1">
-                  <Star className="h-3.5 w-3.5 text-yellow-500" fill="currentColor" />
+                <div className="rounded-xl bg-[#FEF3C7] border border-[#FCD34D] px-2.5 py-2 text-xs font-bold text-[#92400E] shadow-xs flex items-center justify-center gap-1">
+                  <Star className="h-3.5 w-3.5 text-amber-500" fill="currentColor" />
                   <span>Priority</span>
                 </div>
               )}
@@ -517,7 +563,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
         </div>
 
         {/* Grading Chips + TOP Pagination & Rows-per-Page Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-100">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-white/20">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -528,15 +574,23 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
               ] as const
             ).map((chip) => {
               const active = levelFilter === chip.id;
+              const activeCls =
+                chip.id === 'HIGH'
+                  ? 'bg-[#DC2626] text-white font-bold border border-red-300/70 shadow-sm'
+                  : chip.id === 'MODERATE'
+                  ? 'bg-[#FACC15] text-slate-950 font-bold border border-yellow-200 shadow-sm'
+                  : chip.id === 'LOW'
+                  ? 'bg-[#16A34A] text-white font-bold border border-green-300/70 shadow-sm'
+                  : 'bg-white text-[#073882] font-bold border border-white shadow-sm';
               return (
                 <button
                   key={chip.id}
                   type="button"
                   onClick={() => setLevelFilter(chip.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap tabular-nums ${
                     active
-                      ? 'bg-mayapada-gradient text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900'
+                      ? activeCls
+                      : 'bg-[#052960]/40 text-white/95 border border-white/25 hover:bg-white/20 hover:text-white'
                   }`}
                 >
                   {chip.label}
@@ -545,15 +599,29 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             })}
           </div>
 
-          {/* TOP Rows Per Page & Pagination */}
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+          {/* TOP Numeric Risk Code Sort, Rows Per Page & Pagination */}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-sky-100">
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Baris:</span>
+              <span className="text-sky-100 font-medium">Urutkan:</span>
+              <select
+                value={codeSort}
+                onChange={(e) => setCodeSort(e.target.value as 'DEFAULT' | 'ASC' | 'DESC')}
+                aria-label="Urutkan Risk Code"
+                className="rounded-lg border border-white/80 bg-white px-2 py-1 text-xs font-semibold text-slate-800 shadow-xs focus:border-white focus:outline-none"
+              >
+                <option value="DEFAULT">Default</option>
+                <option value="ASC">Kode A–Z (001→...)</option>
+                <option value="DESC">Kode Z–A (...→001)</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-sky-100 font-medium">Baris:</span>
               <select
                 value={pageSize}
                 onChange={(e) => setPageSize(Number(e.target.value))}
                 aria-label="Jumlah baris per halaman"
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-700 focus:border-[#00529B] focus:outline-none"
+                className="rounded-lg border border-white/80 bg-white px-2 py-1 text-xs font-semibold text-slate-800 shadow-xs focus:border-white focus:outline-none"
               >
                 <option value={10}>10</option>
                 <option value={25}>25</option>
@@ -562,22 +630,22 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
               </select>
             </div>
 
-            <div className="tabular-nums text-slate-500">
-              <strong className="text-slate-800">{displayedRisks.length}</strong> risiko
+            <div className="tabular-nums text-sky-100 font-medium">
+              <strong className="text-white font-bold">{displayedRisks.length}</strong> risiko
             </div>
 
             {pageSize > 0 && totalPages > 1 && (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-white/25 bg-[#052960]/40 p-0.5 text-white">
                 <button
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                   aria-label="Halaman sebelumnya"
-                  className="rounded-md p-1 text-slate-600 hover:bg-white disabled:opacity-35"
+                  className="rounded-md p-1 text-white hover:bg-white/20 disabled:opacity-35"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="px-2 font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+                <span className="px-2 font-mono text-[11px] font-bold text-white tabular-nums">
                   {safePage} / {totalPages}
                 </span>
                 <button
@@ -585,7 +653,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                   disabled={safePage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                   aria-label="Halaman berikutnya"
-                  className="rounded-md p-1 text-slate-600 hover:bg-white disabled:opacity-35"
+                  className="rounded-md p-1 text-white hover:bg-white/20 disabled:opacity-35"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
@@ -610,7 +678,21 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                   No
                 </th>
                 <th className="px-3 py-3.5 font-semibold whitespace-nowrap w-[144px] min-w-[144px] sticky left-[44px] z-30 bg-[#004E8E] border-r border-white/20">
-                  Risk Code
+                  <button
+                    type="button"
+                    onClick={() => setCodeSort((prev) => (prev === 'ASC' ? 'DESC' : 'ASC'))}
+                    className="inline-flex items-center gap-1.5 hover:text-sky-100"
+                    title="Urutkan Risk Code (A–Z / Z–A secara numerik)"
+                  >
+                    <span>Risk Code</span>
+                    {codeSort === 'ASC' ? (
+                      <ArrowUp className="h-3.5 w-3.5 text-white" />
+                    ) : codeSort === 'DESC' ? (
+                      <ArrowDown className="h-3.5 w-3.5 text-white" />
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 text-white/75" />
+                    )}
+                  </button>
                 </th>
                 <th className="px-3 py-3.5 font-semibold whitespace-nowrap w-36">Risk Code Unit</th>
                 <th className="px-3 py-3.5 font-semibold w-40">Risk Category</th>
@@ -644,17 +726,17 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                 )}
                 {visibleCols.evaluation && (
                   <>
-                    <th className="px-2.5 py-3.5 font-semibold text-center w-24 bg-[#00864C]">
-                      Severity 2
+                    <th className="px-2.5 py-3.5 font-semibold text-center w-28 leading-tight bg-[#00864C]">
+                      Severity {periodTab === 'S1' ? 'Semester 1' : 'Semester 2'}
                     </th>
-                    <th className="px-2.5 py-3.5 font-semibold text-center w-32 leading-tight bg-[#00864C]">
-                      Likelihood/Probability 3
+                    <th className="px-2.5 py-3.5 font-semibold text-center w-36 leading-tight bg-[#00864C]">
+                      Likelihood/Probability {periodTab === 'S1' ? 'Semester 1' : 'Semester 2'}
                     </th>
-                    <th className="px-2.5 py-3.5 font-semibold text-center w-28 bg-[#00864C]">
-                      Inherent Risk 4
+                    <th className="px-2.5 py-3.5 font-semibold text-center w-28 leading-tight bg-[#00864C]">
+                      Inherent Risk {periodTab === 'S1' ? 'Semester 1' : 'Semester 2'}
                     </th>
-                    <th className="px-2.5 py-3.5 font-semibold text-center w-28 bg-[#00864C]">
-                      Grading 5
+                    <th className="px-2.5 py-3.5 font-semibold text-center w-28 leading-tight bg-[#00864C]">
+                      Grading {periodTab === 'S1' ? 'Semester 1' : 'Semester 2'}
                     </th>
                     <th className="px-2.5 py-3.5 font-semibold text-center w-20 bg-[#00864C]">
                       RPN
@@ -665,7 +747,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                   </>
                 )}
                 <th className="px-3 py-3.5 font-semibold text-center w-28">Aksi</th>
-                <th className="px-3 py-3.5 font-semibold text-center w-32 sticky right-0 bg-[#00706B] border-l border-white/15">
+                <th className="px-3 py-3.5 font-semibold text-center w-32 sticky right-0 z-30 bg-[#00706B] border-l border-white/15">
                   Priority
                 </th>
               </tr>
@@ -673,8 +755,8 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
             <tbody className="divide-y divide-slate-200/80 align-top">
               {pagedRisks.map((risk, idx) => {
                 const rowNumber = pageSize > 0 ? (safePage - 1) * pageSize + idx + 1 : idx + 1;
-                const inherent = calculateScore(risk.severity, risk.likelihood);
-                const grading = getRiskGrading(inherent);
+                const inherent = getInherentScore(risk);
+                const grading = inherent !== null ? getRiskGrading(inherent) : null;
                 const relation = getSemesterRelation(risk);
                 const isNewS2 = relation === 'new_s2';
                 const evalView = resolveActiveEvaluation(risk, periodTab);
@@ -725,6 +807,11 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                           Hanya Semester 1
                         </div>
                       )}
+                      {relation === 'continuing' && periodTab === 'S2' && (
+                        <div className="mt-1 inline-flex items-center rounded bg-blue-100 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                          Carry Forward
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-3 py-3">
@@ -765,19 +852,27 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                     )}
 
                     <td className="px-2.5 py-3 text-center font-mono font-semibold text-slate-800 tabular-nums">
-                      {risk.severity}
+                      {risk.severity ?? <span className="text-slate-400 font-normal">N/A</span>}
                     </td>
 
                     <td className="px-2.5 py-3 text-center font-mono font-semibold text-slate-800 tabular-nums">
-                      {risk.likelihood}
+                      {risk.likelihood ?? <span className="text-slate-400 font-normal">N/A</span>}
                     </td>
 
                     <td className="px-2.5 py-3 text-center">
-                      <ScorePill score={inherent} />
+                      {inherent !== null ? (
+                        <ScorePill score={inherent} />
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">N/A</span>
+                      )}
                     </td>
 
                     <td className="px-3 py-3 text-center">
-                      <GradingBadge grading={grading} />
+                      {grading ? (
+                        <GradingBadge grading={grading} />
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">N/A</span>
+                      )}
                     </td>
 
                     {visibleCols.mitigation && (
@@ -937,7 +1032,7 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
 
                     {/* Dedicated Rightmost Sticky Priority Star Column */}
                     <td
-                      className={`px-3 py-3 text-center sticky right-0 border-l border-slate-200/80 backdrop-blur-xs ${
+                      className={`px-3 py-3 text-center sticky right-0 z-10 border-l border-slate-200/80 backdrop-blur-xs ${
                         risk.isPriority ? 'bg-yellow-50/95' : 'bg-white/95'
                       }`}
                     >
@@ -986,9 +1081,9 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onAddRisk(mode === 'priority')}
-                        className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2 text-xs font-semibold text-white"
+                        className="mt-4 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#004C97] via-[#007B83] to-[#00A859] hover:from-[#003F7D] hover:via-[#006B72] hover:to-[#00944E] px-5 py-2.5 text-xs sm:text-[13px] font-extrabold tracking-wide text-white ring-2 ring-[#00A859]/25 shadow-[0_6px_18px_rgba(0,123,131,0.34)] hover:shadow-[0_10px_24px_rgba(0,168,89,0.44)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200"
                       >
-                        <Plus className="h-4 w-4" />
+                        <Plus className="h-4 w-4 stroke-[2.75]" />
                         <span>
                           {mode === 'priority' ? 'Tambah Risk Priority' : 'Tambah Risiko'}
                         </span>

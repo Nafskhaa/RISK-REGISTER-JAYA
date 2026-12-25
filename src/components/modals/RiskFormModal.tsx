@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Lock, Sparkles, Calendar, Info, Plus, Trash2, CheckCircle2 } from 'lucide-react';
 import {
+  ADMIN_QR_UNIT_ID,
   AuthUser,
   DEFAULT_RISK_YEARS,
   DUE_MONTHS,
@@ -12,7 +13,9 @@ import {
   RiskItem,
   RiskOriginSemester,
   RiskYear,
+  UserAccountRecord,
   calculateScore,
+  deriveEvaluationStatusFromGrading,
   generateNextRiskCodes,
   getRiskActiveSemesters,
   getRiskGrading,
@@ -78,12 +81,53 @@ function serializeOwnerAdditional(
   return out.join('; ').slice(0, 500);
 }
 
+function resolveAutoReporterForAdmin(
+  targetUnitName: string,
+  adminUser: AuthUser,
+  accounts: UserAccountRecord[],
+  masterUnits: HospitalUnit[]
+): string {
+  const cleanTarget = targetUnitName.trim();
+  const adminName = (adminUser.name ?? '').trim();
+  if (!cleanTarget) return adminName;
+
+  const targetUnit = masterUnits.find((u) => isSameUnitName(u.name, cleanTarget));
+  const isQrOrAdminOwnUnit =
+    isSameUnitName(cleanTarget, 'QR') ||
+    (targetUnit ? targetUnit.id === ADMIN_QR_UNIT_ID || targetUnit.code.toUpperCase() === 'QR' : false) ||
+    Boolean(adminUser.unitName && isSameUnitName(cleanTarget, adminUser.unitName)) ||
+    Boolean(adminUser.unitId && targetUnit && targetUnit.id === adminUser.unitId);
+
+  if (isQrOrAdminOwnUnit) {
+    return adminName;
+  }
+
+  const matchesPrimaryUnit = (acc: UserAccountRecord): boolean =>
+    Boolean(targetUnit && acc.unitId && acc.unitId === targetUnit.id) ||
+    Boolean(acc.unitName && isSameUnitName(acc.unitName, cleanTarget));
+
+  const matchesAllowedUnit = (acc: UserAccountRecord): boolean =>
+    Boolean(targetUnit && acc.allowedUnitIds?.includes(targetUnit.id)) ||
+    Boolean(acc.allowedUnitNames?.some((n) => isSameUnitName(n, cleanTarget)));
+
+  const activeAccounts = accounts.filter((acc) => acc.active);
+
+  const matchedAccount =
+    activeAccounts.find((acc) => acc.role === 'unit' && matchesPrimaryUnit(acc) && acc.name.trim()) ??
+    activeAccounts.find((acc) => acc.role === 'unit' && matchesAllowedUnit(acc) && acc.name.trim()) ??
+    activeAccounts.find((acc) => acc.role === 'admin_qr' && (matchesPrimaryUnit(acc) || matchesAllowedUnit(acc)) && acc.name.trim());
+
+  // Safe fallback: empty string if selected external unit has no mapped active PIC account
+  return matchedAccount ? matchedAccount.name.trim() : '';
+}
+
 interface RiskFormModalProps {
   open: boolean;
   editingRisk: RiskItem | null;
   allRisks: RiskItem[];
   units: HospitalUnit[];
   allMasterUnits?: HospitalUnit[];
+  accounts?: UserAccountRecord[];
   availableYears?: number[];
   defaultYear: RiskYear;
   defaultUnit: string;
@@ -100,6 +144,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
   allRisks,
   units,
   allMasterUnits,
+  accounts = [],
   availableYears = DEFAULT_RISK_YEARS,
   defaultYear,
   defaultUnit,
@@ -111,6 +156,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 }) => {
   const isEdit = Boolean(editingRisk);
   const isUnitUser = user.role === 'admin_qr' ? false : user.role === 'unit';
+  const reporterManuallyEditedRef = useRef(false);
   const assignedUnitNames =
     isUnitUser
       ? Array.from(
@@ -176,7 +222,13 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     defaultOriginSemester === 'S2' ? 'S2_ONLY' : 'BOTH'
   );
 
-  // Optional initial Semester 2 evaluation for New Risk - Semester 2
+  // Semester 1 residual evaluation (used when editing S1-origin risks)
+  const [sem1Severity, setSem1Severity] = useState<string>('');
+  const [sem1Likelihood, setSem1Likelihood] = useState<string>('');
+  const [sem1Status, setSem1Status] = useState<EvaluationStatus>('Belum Dievaluasi');
+  const [sem1Notes, setSem1Notes] = useState<string>('');
+
+  // Semester 2 residual evaluation (New Risk - Semester 2 create/edit & S1-origin edit)
   const [sem2Severity, setSem2Severity] = useState<string>('');
   const [sem2Likelihood, setSem2Likelihood] = useState<string>('');
   const [sem2Status, setSem2Status] = useState<EvaluationStatus>('Belum Dievaluasi');
@@ -199,6 +251,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     setUseCustomCode(false);
 
     if (editingRisk) {
+      reporterManuallyEditedRef.current = true;
       setYear(editingRisk.year);
       setOwnerPrimary(editingRisk.ownerPrimary);
       const parsedOwners = parseOwnerAdditionalString(editingRisk.ownerAdditional ?? '');
@@ -208,8 +261,8 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setDescription(editingRisk.description);
       setImpactText(serializeArrayToEditor(editingRisk.impactDescription));
       setReporter(editingRisk.reporter);
-      setSeverity(editingRisk.severity);
-      setLikelihood(editingRisk.likelihood);
+      setSeverity(editingRisk.severity ?? 3);
+      setLikelihood(editingRisk.likelihood ?? 2);
       setMitigationText(serializeArrayToEditor(editingRisk.mitigationPlan));
       setDueDate(editingRisk.dueDate ?? '');
       setDueDateMonth(normalizeDueMonthName(editingRisk.dueDateMonth) || 'Juni');
@@ -218,6 +271,14 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setActiveSemesters(getRiskActiveSemesters(editingRisk));
       setCustomMhgCode(editingRisk.riskCodeMhg);
       setCustomUnitCode(editingRisk.riskCodeUnit);
+      setSem1Severity(
+        editingRisk.semester1.severity !== null ? String(editingRisk.semester1.severity) : ''
+      );
+      setSem1Likelihood(
+        editingRisk.semester1.likelihood !== null ? String(editingRisk.semester1.likelihood) : ''
+      );
+      setSem1Status(editingRisk.semester1.status);
+      setSem1Notes(editingRisk.semester1.notes ?? '');
       setSem2Severity(
         editingRisk.semester2.severity !== null ? String(editingRisk.semester2.severity) : ''
       );
@@ -232,14 +293,25 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       });
     } else {
       const nextOrigin = defaultOriginSemester;
+      const candidateDefault =
+        defaultUnit !== 'ALL' &&
+        (!isUnitUser || assignedUnitNames.some((n) => isSameUnitName(n, defaultUnit)))
+          ? defaultUnit
+          : fallbackUnitName;
+      const initialOwner = lockedUnitName ?? candidateDefault;
+      const initialReporter =
+        user.role === 'admin_qr'
+          ? resolveAutoReporterForAdmin(initialOwner, user, accounts, masterList)
+          : user.name || '';
+      reporterManuallyEditedRef.current = false;
       setYear(defaultYear);
-      setOwnerPrimary(lockedUnitName ?? (defaultUnit !== 'ALL' ? defaultUnit : fallbackUnitName));
+      setOwnerPrimary(initialOwner);
       setAdditionalNotApplicable(false);
       setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
       setCategory('Operational');
       setDescription('');
       setImpactText('');
-      setReporter(user.name || '');
+      setReporter(initialReporter);
       setSeverity(3);
       setLikelihood(2);
       setMitigationText('');
@@ -248,6 +320,10 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setIsPriority(defaultPriority);
       setOriginSemester(nextOrigin);
       setActiveSemesters(nextOrigin === 'S2' ? 'S2_ONLY' : 'BOTH');
+      setSem1Severity('');
+      setSem1Likelihood('');
+      setSem1Status('Belum Dievaluasi');
+      setSem1Notes('');
       setSem2Severity('');
       setSem2Likelihood('');
       setSem2Status('Belum Dievaluasi');
@@ -255,6 +331,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setCustomMhgCode('');
       setCustomUnitCode('');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open,
     editingRisk,
@@ -267,11 +344,34 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     user.name,
   ]);
 
+  // Keep Admin auto-filled Risk Reporter in sync only when accounts/masterList load asynchronously,
+  // strictly without overwriting any manual edit made by the user.
+  const openRef = useRef(open);
+  const editingRiskRef = useRef(editingRisk);
+  const ownerPrimaryRef = useRef(ownerPrimary);
+  const userRef = useRef(user);
+  openRef.current = open;
+  editingRiskRef.current = editingRisk;
+  ownerPrimaryRef.current = ownerPrimary;
+  userRef.current = user;
+
+  useEffect(() => {
+    if (!openRef.current || editingRiskRef.current || userRef.current.role !== 'admin_qr') return;
+    if (reporterManuallyEditedRef.current) return;
+    const autoName = resolveAutoReporterForAdmin(
+      ownerPrimaryRef.current,
+      userRef.current,
+      accounts,
+      masterList
+    );
+    setReporter(autoName);
+  }, [accounts, masterList]);
+
   // Preview exact next atomic codes from Firestore risk_counters
   useEffect(() => {
     if (!open || editingRisk) return;
     let cancelled = false;
-    previewAtomicRiskCodes(year, ownerPrimary, category, units)
+    previewAtomicRiskCodes(year, ownerPrimary, category, units, allRisks)
       .then((codes) => {
         if (!cancelled) {
           setPreviewCodes(codes);
@@ -290,14 +390,51 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
   if (!open) return null;
 
   const isS2Origin = originSemester === 'S2';
+  const isSem1Locked = Boolean(isEdit && isUnitUser && editingRisk?.semester1.status === 'Closed');
+  const isSem2Locked = Boolean(isEdit && isUnitUser && editingRisk?.semester2.status === 'Closed');
   const inherentScore = calculateScore(severity, likelihood);
   const inherentGrading = getRiskGrading(inherentScore);
 
+  const sem1Partial = (sem1Severity === '') !== (sem1Likelihood === '');
+  const sem1Score =
+    sem1Severity !== '' && sem1Likelihood !== ''
+      ? calculateScore(Number(sem1Severity), Number(sem1Likelihood))
+      : null;
+  const sem1Grading = sem1Score !== null ? getRiskGrading(sem1Score) : null;
+
+  const sem2Partial = (sem2Severity === '') !== (sem2Likelihood === '');
   const sem2Score =
     sem2Severity !== '' && sem2Likelihood !== ''
       ? calculateScore(Number(sem2Severity), Number(sem2Likelihood))
       : null;
   const sem2Grading = sem2Score !== null ? getRiskGrading(sem2Score) : null;
+
+  const handleSem1ScoreChange = (nextSev: string, nextLik: string) => {
+    setSem1Severity(nextSev);
+    setSem1Likelihood(nextLik);
+    clearFieldError('sem1');
+    if (nextSev !== '' && nextLik !== '') {
+      const nextGrading = getRiskGrading(calculateScore(Number(nextSev), Number(nextLik)));
+      setSem1Status((prev) =>
+        deriveEvaluationStatusFromGrading(inherentGrading, nextGrading, prev)
+      );
+    } else if (nextSev === '' && nextLik === '' && sem1Status !== 'Closed') {
+      setSem1Status('Belum Dievaluasi');
+    }
+  };
+
+  const handleSem2ScoreChange = (nextSev: string, nextLik: string) => {
+    setSem2Severity(nextSev);
+    setSem2Likelihood(nextLik);
+    clearFieldError('sem2');
+    if (nextSev !== '' && nextLik !== '') {
+      const baseline = isS2Origin ? null : inherentGrading;
+      const nextGrading = getRiskGrading(calculateScore(Number(nextSev), Number(nextLik)));
+      setSem2Status((prev) => deriveEvaluationStatusFromGrading(baseline, nextGrading, prev));
+    } else if (nextSev === '' && nextLik === '' && sem2Status !== 'Closed') {
+      setSem2Status('Belum Dievaluasi');
+    }
+  };
 
   const handleDueDateChange = (val: string) => {
     setDueDate(val);
@@ -393,11 +530,13 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     if (!dueDateMonth.trim()) {
       nextErrors.dueDateMonth = 'Due Date Month wajib dipilih.';
     }
-    if (severity < 1 || severity > 5) {
-      nextErrors.severity = 'Pilih Severity (1–5).';
-    }
-    if (likelihood < 1 || likelihood > 5) {
-      nextErrors.likelihood = 'Pilih Likelihood (1–5).';
+    if (!isS2Origin) {
+      if (severity < 1 || severity > 5) {
+        nextErrors.severity = 'Pilih Severity (1–5).';
+      }
+      if (likelihood < 1 || likelihood > 5) {
+        nextErrors.likelihood = 'Pilih Likelihood (1–5).';
+      }
     }
 
     const mitigations = parseEditorToArray(mitigationText, 30, 1000).filter(
@@ -416,6 +555,15 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       }
     }
 
+    if (isEdit && !isS2Origin && !isSem1Locked && sem1Partial) {
+      nextErrors.sem1 =
+        'Lengkapi Severity & Likelihood Semester 1 keduanya, atau kosongkan keduanya.';
+    }
+    if ((isS2Origin || isEdit) && !isSem2Locked && sem2Partial) {
+      nextErrors.sem2 =
+        'Lengkapi Severity & Likelihood Semester 2 keduanya, atau kosongkan keduanya.';
+    }
+
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
       setFormError(
@@ -425,14 +573,35 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     }
     setFieldErrors({});
 
+    const initialSemester1 =
+      isEdit && !isS2Origin && !isSem1Locked
+        ? {
+            severity: sem1Severity === '' ? null : Number(sem1Severity),
+            likelihood: sem1Likelihood === '' ? null : Number(sem1Likelihood),
+            status:
+              sem1Severity !== '' && sem1Likelihood !== '' && sem1Status === 'Belum Dievaluasi'
+                ? deriveEvaluationStatusFromGrading(
+                    inherentGrading,
+                    getRiskGrading(calculateScore(Number(sem1Severity), Number(sem1Likelihood))),
+                    sem1Status
+                  )
+                : sem1Status,
+            notes: sem1Notes.trim(),
+          }
+        : undefined;
+
     const initialSemester2 =
-      !isEdit && isS2Origin
+      (isS2Origin || isEdit) && !isSem2Locked
         ? {
             severity: sem2Severity === '' ? null : Number(sem2Severity),
             likelihood: sem2Likelihood === '' ? null : Number(sem2Likelihood),
             status:
               sem2Severity !== '' && sem2Likelihood !== '' && sem2Status === 'Belum Dievaluasi'
-                ? ('On Progress' as EvaluationStatus)
+                ? deriveEvaluationStatusFromGrading(
+                    isS2Origin ? null : inherentGrading,
+                    getRiskGrading(calculateScore(Number(sem2Severity), Number(sem2Likelihood))),
+                    sem2Status
+                  )
                 : sem2Status,
             notes: sem2Notes.trim(),
           }
@@ -449,8 +618,8 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
           reporter: reporter.trim(),
           ownerPrimary: lockedUnitName ?? ownerPrimary,
           ownerAdditional: serializedOwnerAdditional,
-          severity,
-          likelihood,
+          severity: isS2Origin ? null : severity,
+          likelihood: isS2Origin ? null : likelihood,
           mitigationPlan: mitigations,
           dueDate,
           dueDateMonth,
@@ -459,6 +628,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
           activeSemesters,
           customRiskCodeMhg: !isEdit && useCustomCode ? customMhgCode.trim() : undefined,
           customRiskCodeUnit: !isEdit && useCustomCode ? customUnitCode.trim() : undefined,
+          initialSemester1,
           initialSemester2,
         },
         editingRisk ? editingRisk.id : null
@@ -739,8 +909,14 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                 value={ownerPrimary}
                 disabled={isEdit || Boolean(lockedUnitName)}
                 onChange={(e) => {
-                  setOwnerPrimary(e.target.value);
+                  const nextOwner = e.target.value;
+                  setOwnerPrimary(nextOwner);
                   clearFieldError('ownerPrimary');
+                  if (!isEdit && user.role === 'admin_qr') {
+                    reporterManuallyEditedRef.current = false;
+                    setReporter(resolveAutoReporterForAdmin(nextOwner, user, accounts, masterList));
+                    clearFieldError('reporter');
+                  }
                 }}
                 className={`w-full rounded-xl border bg-white px-3 py-2 text-xs font-medium text-slate-800 disabled:bg-slate-100 disabled:text-slate-600 focus:border-[#00529B] focus:outline-none ${
                   fieldErrors.ownerPrimary ? 'border-red-400' : 'border-slate-300'
@@ -854,6 +1030,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                 type="text"
                 value={reporter}
                 onChange={(e) => {
+                  reporterManuallyEditedRef.current = true;
                   setReporter(e.target.value);
                   clearFieldError('reporter');
                 }}
@@ -1064,149 +1241,390 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
             )}
           </div>
 
-          {/* Inherent Scoring */}
-          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4">
-            <div className="text-xs font-bold text-slate-800 mb-3">
-              Skor Inherent Awal (Severity × Likelihood)
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Severity (1–5)
-                </label>
-                <select
-                  value={severity}
-                  onChange={(e) => setSeverity(Number(e.target.value))}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#00529B] focus:outline-none"
-                >
-                  <option value={1}>1 — Sangat Ringan</option>
-                  <option value={2}>2 — Minor</option>
-                  <option value={3}>3 — Moderat</option>
-                  <option value={4}>4 — Mayor</option>
-                  <option value={5}>5 — Katastrofik</option>
-                </select>
+          {/* Inherent Scoring — hidden for New Risk Semester 2 (no fake Semester 1 baseline) */}
+          {!isS2Origin && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4">
+              <div className="mb-3">
+                <div className="text-xs font-bold text-slate-800">
+                  Skor Inherent Awal (Severity × Likelihood)
+                </div>
+                {isEdit && (
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Skor awal identifikasi risiko. Untuk mencatat evaluasi ulang Semester 1 atau Semester 2 tanpa mengubah skor awal atau histori S1, gunakan panel <strong>Evaluasi Residual</strong> di bawah.
+                  </p>
+                )}
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Likelihood (1–5)
-                </label>
-                <select
-                  value={likelihood}
-                  onChange={(e) => setLikelihood(Number(e.target.value))}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#00529B] focus:outline-none"
-                >
-                  <option value={1}>1 — Sangat Jarang</option>
-                  <option value={2}>2 — Jarang</option>
-                  <option value={3}>3 — Mungkin</option>
-                  <option value={4}>4 — Sering</option>
-                  <option value={5}>5 — Sangat Sering</option>
-                </select>
-              </div>
-
-              <div className="rounded-xl bg-white border border-slate-200 px-4 py-2.5 flex items-center justify-between">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
                 <div>
-                  <div className="text-[11px] text-slate-500">Inherent</div>
-                  <div className="font-mono text-xl font-bold text-slate-900 tabular-nums">
-                    {inherentScore}
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Severity (1–5)
+                  </label>
+                  <select
+                    value={severity}
+                    onChange={(e) => setSeverity(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#00529B] focus:outline-none"
+                  >
+                    <option value={1}>1 — Sangat Ringan</option>
+                    <option value={2}>2 — Minor</option>
+                    <option value={3}>3 — Moderat</option>
+                    <option value={4}>4 — Mayor</option>
+                    <option value={5}>5 — Katastrofik</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Likelihood (1–5)
+                  </label>
+                  <select
+                    value={likelihood}
+                    onChange={(e) => setLikelihood(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#00529B] focus:outline-none"
+                  >
+                    <option value={1}>1 — Sangat Jarang</option>
+                    <option value={2}>2 — Jarang</option>
+                    <option value={3}>3 — Mungkin</option>
+                    <option value={4}>4 — Sering</option>
+                    <option value={5}>5 — Sangat Sering</option>
+                  </select>
+                </div>
+
+                <div className="rounded-xl bg-white border border-slate-200 px-4 py-2.5 flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Inherent</div>
+                    <div className="font-mono text-xl font-bold text-slate-900 tabular-nums">
+                      {inherentScore}
+                    </div>
+                  </div>
+                  <GradingBadge grading={inherentGrading} size="md" />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Residual Semester 1 & Semester 2 Evaluation Panels (Edit S1-origin risks) */}
+          {isEdit && !isS2Origin && (
+            <div className="space-y-3">
+              {/* Semester 1 Residual Evaluation */}
+              <div className="rounded-xl bg-sky-50/70 border border-sky-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#00529B]">
+                    <span>Evaluasi Residual Semester 1</span>
+                    {isSem1Locked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
+                  </div>
+                  <span className="text-[11px] font-medium text-sky-700">
+                    {isSem1Locked
+                      ? 'Terkunci (Status Closed)'
+                      : 'Terpisah dari skor Inherent Awal & Semester 2'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Severity Sem 1
+                    </label>
+                    <select
+                      value={sem1Severity}
+                      disabled={isSem1Locked}
+                      onChange={(e) => handleSem1ScoreChange(e.target.value, sem1Likelihood)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none ${
+                        sem1Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-sky-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Likelihood Sem 1
+                    </label>
+                    <select
+                      value={sem1Likelihood}
+                      disabled={isSem1Locked}
+                      onChange={(e) => handleSem1ScoreChange(sem1Severity, e.target.value)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none ${
+                        sem1Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-sky-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Status Sem 1
+                    </label>
+                    <select
+                      value={sem1Status}
+                      disabled={isSem1Locked}
+                      onChange={(e) => setSem1Status(e.target.value as EvaluationStatus)}
+                      className="w-full rounded-xl border border-sky-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none"
+                    >
+                      <option value="Belum Dievaluasi">Belum Dievaluasi</option>
+                      <option value="On Progress">On Progress</option>
+                      <option value="Not Yet">Not Yet</option>
+                      <option value="Done">Done</option>
+                      <option value="Closed">Closed</option>
+                    </select>
+                  </div>
+
+                  <div className="rounded-xl bg-white border border-sky-200 px-3 py-1.5 flex items-center justify-between min-h-[36px]">
+                    <span className="font-mono text-sm font-bold text-slate-800 tabular-nums">
+                      {sem1Score ?? '—'}
+                    </span>
+                    {sem1Grading ? (
+                      <GradingBadge grading={sem1Grading} />
+                    ) : (
+                      <span className="text-[10px] text-slate-400">Residual</span>
+                    )}
                   </div>
                 </div>
-                <GradingBadge grading={inherentGrading} size="md" />
+
+                {fieldErrors.sem1 && (
+                  <p className="text-[11px] font-medium text-red-600">{fieldErrors.sem1}</p>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Catatan Evaluasi Semester 1
+                  </label>
+                  <input
+                    type="text"
+                    value={sem1Notes}
+                    disabled={isSem1Locked}
+                    onChange={(e) => setSem1Notes(e.target.value)}
+                    maxLength={500}
+                    placeholder="Opsional: catatan evaluasi pengendalian Semester 1..."
+                    className="w-full rounded-xl border border-sky-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none"
+                  />
+                </div>
               </div>
-            </div>
-          </div>
 
-          {/* Optional Initial Semester 2 Assessment (New Risk - Semester 2 only) */}
-          {!isEdit && isS2Origin && (
-            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold text-[#00864C]">
-                  Penilaian Awal Semester 2 (Opsional)
-                </div>
-                <span className="text-[11px] font-medium text-emerald-700">
-                  Semester 1: N/A
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Severity Sem 2
-                  </label>
-                  <select
-                    value={sem2Severity}
-                    onChange={(e) => setSem2Severity(e.target.value)}
-                    className="w-full rounded-xl border border-emerald-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-[#009E60] focus:outline-none"
-                  >
-                    <option value="">Belum diisi</option>
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Likelihood Sem 2
-                  </label>
-                  <select
-                    value={sem2Likelihood}
-                    onChange={(e) => setSem2Likelihood(e.target.value)}
-                    className="w-full rounded-xl border border-emerald-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-[#009E60] focus:outline-none"
-                  >
-                    <option value="">Belum diisi</option>
-                    {[1, 2, 3, 4, 5].map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Status Sem 2
-                  </label>
-                  <select
-                    value={sem2Status}
-                    onChange={(e) => setSem2Status(e.target.value as EvaluationStatus)}
-                    className="w-full rounded-xl border border-emerald-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 focus:border-[#009E60] focus:outline-none"
-                  >
-                    <option value="Belum Dievaluasi">Belum Dievaluasi</option>
-                    <option value="On Progress">On Progress</option>
-                    <option value="Done">Done</option>
-                    <option value="Closed">Closed</option>
-                  </select>
-                </div>
-
-                <div className="rounded-xl bg-white border border-emerald-200 px-3 py-1.5 flex items-center justify-between min-h-[36px]">
-                  <span className="font-mono text-sm font-bold text-slate-800 tabular-nums">
-                    {sem2Score ?? '—'}
+              {/* Semester 2 Residual Evaluation */}
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#00864C]">
+                    <span>Evaluasi Residual Semester 2</span>
+                    {isSem2Locked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
+                  </div>
+                  <span className="text-[11px] font-medium text-emerald-700">
+                    {isSem2Locked
+                      ? 'Terkunci (Status Closed)'
+                      : 'Menyimpan skor Sem 2 otomatis menampilkan risiko ini di filter Semester 2 tanpa mengubah histori Sem 1'}
                   </span>
-                  {sem2Grading ? (
-                    <GradingBadge grading={sem2Grading} />
-                  ) : (
-                    <span className="text-[10px] text-slate-400">Residual</span>
-                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Severity Sem 2
+                    </label>
+                    <select
+                      value={sem2Severity}
+                      disabled={isSem2Locked}
+                      onChange={(e) => handleSem2ScoreChange(e.target.value, sem2Likelihood)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none ${
+                        sem2Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-emerald-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Likelihood Sem 2
+                    </label>
+                    <select
+                      value={sem2Likelihood}
+                      disabled={isSem2Locked}
+                      onChange={(e) => handleSem2ScoreChange(sem2Severity, e.target.value)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none ${
+                        sem2Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-emerald-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Status Sem 2
+                    </label>
+                    <select
+                      value={sem2Status}
+                      disabled={isSem2Locked}
+                      onChange={(e) => setSem2Status(e.target.value as EvaluationStatus)}
+                      className="w-full rounded-xl border border-emerald-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none"
+                    >
+                      <option value="Belum Dievaluasi">Belum Dievaluasi</option>
+                      <option value="On Progress">On Progress</option>
+                      <option value="Not Yet">Not Yet</option>
+                      <option value="Done">Done</option>
+                      <option value="Closed">Closed</option>
+                    </select>
+                  </div>
+
+                  <div className="rounded-xl bg-white border border-emerald-200 px-3 py-1.5 flex items-center justify-between min-h-[36px]">
+                    <span className="font-mono text-sm font-bold text-slate-800 tabular-nums">
+                      {sem2Score ?? '—'}
+                    </span>
+                    {sem2Grading ? (
+                      <GradingBadge grading={sem2Grading} />
+                    ) : (
+                      <span className="text-[10px] text-slate-400">Residual</span>
+                    )}
+                  </div>
+                </div>
+
+                {fieldErrors.sem2 && (
+                  <p className="text-[11px] font-medium text-red-600">{fieldErrors.sem2}</p>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Catatan Evaluasi Semester 2
+                  </label>
+                  <input
+                    type="text"
+                    value={sem2Notes}
+                    disabled={isSem2Locked}
+                    onChange={(e) => setSem2Notes(e.target.value)}
+                    maxLength={500}
+                    placeholder="Opsional: catatan evaluasi ulang Semester 2..."
+                    className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none"
+                  />
                 </div>
               </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                  Catatan Evaluasi Semester 2
-                </label>
-                <input
-                  type="text"
-                  value={sem2Notes}
-                  onChange={(e) => setSem2Notes(e.target.value)}
-                  maxLength={500}
-                  placeholder="Misal: Risiko baru teridentifikasi dari audit triwulan III..."
-                  className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#009E60] focus:outline-none"
-                />
-              </div>
             </div>
+          )}
+
+          {/* Semester 2 Assessment (New Risk - Semester 2 create & edit) */}
+          {isS2Origin && (
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#00864C]">
+                    Penilaian Risiko Semester 2
+                  </div>
+                  <span className="text-[11px] font-medium text-emerald-700">
+                    Semester 1: N/A
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Severity Sem 2
+                    </label>
+                    <select
+                      value={sem2Severity}
+                      disabled={isSem2Locked}
+                      onChange={(e) => handleSem2ScoreChange(e.target.value, sem2Likelihood)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none ${
+                        sem2Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-emerald-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Likelihood Sem 2
+                    </label>
+                    <select
+                      value={sem2Likelihood}
+                      disabled={isSem2Locked}
+                      onChange={(e) => handleSem2ScoreChange(sem2Severity, e.target.value)}
+                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none ${
+                        sem2Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-emerald-200'
+                      }`}
+                    >
+                      <option value="">Belum diisi</option>
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Status Sem 2
+                    </label>
+                    <select
+                      value={sem2Status}
+                      disabled={isSem2Locked}
+                      onChange={(e) => setSem2Status(e.target.value as EvaluationStatus)}
+                      className="w-full rounded-xl border border-emerald-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none"
+                    >
+                      <option value="Belum Dievaluasi">Belum Dievaluasi</option>
+                      <option value="On Progress">On Progress</option>
+                      <option value="Not Yet">Not Yet</option>
+                      <option value="Done">Done</option>
+                      <option value="Closed">Closed</option>
+                    </select>
+                  </div>
+
+                  <div className="rounded-xl bg-white border border-emerald-200 px-3 py-1.5 flex items-center justify-between min-h-[36px]">
+                    <span className="font-mono text-sm font-bold text-slate-800 tabular-nums">
+                      {sem2Score ?? '—'}
+                    </span>
+                    {sem2Grading ? (
+                      <GradingBadge grading={sem2Grading} />
+                    ) : (
+                      <span className="text-[10px] text-slate-400">Residual</span>
+                    )}
+                  </div>
+                </div>
+
+                {fieldErrors.sem2 && (
+                  <p className="text-[11px] font-medium text-red-600">{fieldErrors.sem2}</p>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Catatan Evaluasi Semester 2
+                  </label>
+                  <input
+                    type="text"
+                    value={sem2Notes}
+                    disabled={isSem2Locked}
+                    onChange={(e) => setSem2Notes(e.target.value)}
+                    maxLength={500}
+                    placeholder="Misal: Risiko baru teridentifikasi dari audit triwulan III..."
+                    className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none"
+                  />
+                </div>
+              </div>
           )}
 
           {/* Mitigation Plan (Rich Multi-Level List Editor) */}

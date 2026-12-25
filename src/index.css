@@ -54,6 +54,14 @@
   background-image: linear-gradient(105deg, #003F7A 0%, #006196 58%, #00864C 100%);
 }
 
+/* Dashboard-Matching Page Header Bar Gradient */
+.bg-mhkn-page-banner {
+  background:
+    radial-gradient(ellipse 46% 90% at 8% 12%, rgba(255, 250, 205, 0.14) 0%, transparent 66%),
+    radial-gradient(ellipse 52% 95% at 96% 88%, rgba(125, 211, 252, 0.22) 0%, transparent 68%),
+    linear-gradient(102deg, #073882 0%, #0A4EA6 24%, #0E6BC4 50%, #148BD9 76%, #24B0E6 92%, #3AC7EE 100%);
+}
+
 .text-mayapada-gradient {
   background: linear-gradient(105deg, #00529B 0%, #007EA7 55%, #009E4D 100%);
   -webkit-background-clip: text;

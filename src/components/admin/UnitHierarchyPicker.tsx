@@ -114,7 +114,7 @@ export const UnitHierarchyPicker: React.FC<UnitHierarchyPickerProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Cari nama unit atau nomor unit (misal: IGD, Lab, PPI)..."
+          placeholder="Cari nama unit atau nomor unit (misal: IGD, LABORATORIUM, PPI)..."
           className="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#00529B] focus:outline-none"
         />
       </div>

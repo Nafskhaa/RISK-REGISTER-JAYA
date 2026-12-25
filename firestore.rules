@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Reusable Hardened Global Primitives
+    // Reusable Hardened Global Primitives (Single-Read User Doc Helpers)
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -32,7 +32,9 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isSignedIn()
+        && 'email' in request.auth.token
         && request.auth.token.email == 'nafisarahmat03@gmail.com'
+        && 'email_verified' in request.auth.token
         && request.auth.token.email_verified == true;
     }
 
@@ -48,48 +50,333 @@ service cloud.firestore {
       return get(userDocPath(request.auth.uid)).data;
     }
 
+    function isAdminQrDoc(u) {
+      return 'role' in u
+        && u.role == 'admin_qr'
+        && 'active' in u
+        && u.active == true;
+    }
+
     function isAdminQr() {
-      return isBootstrappedAdmin() || (
-        hasUserDoc()
-        && getUserDoc().role == 'admin_qr'
-        && getUserDoc().active == true
-      );
+      return isBootstrappedAdmin() || (hasUserDoc() && isAdminQrDoc(getUserDoc()));
+    }
+
+    function isUnitMemberDoc(u) {
+      return 'role' in u
+        && u.role == 'unit'
+        && 'active' in u
+        && u.active == true
+        && (
+          ('unitName' in u && u.unitName is string && u.unitName.size() >= 2) ||
+          ('unitId' in u && u.unitId is string && u.unitId.size() >= 1) ||
+          ('allowedUnitNames' in u && u.allowedUnitNames is list && u.allowedUnitNames.size() >= 1) ||
+          ('allowedUnitIds' in u && u.allowedUnitIds is list && u.allowedUnitIds.size() >= 1) ||
+          ('allowedUnitCodes' in u && u.allowedUnitCodes is list && u.allowedUnitCodes.size() >= 1)
+        );
     }
 
     function isUnitMember() {
-      return hasUserDoc()
-        && getUserDoc().role == 'unit'
-        && getUserDoc().active == true
-        && getUserDoc().unitName is string
-        && getUserDoc().unitName.size() >= 2;
+      return hasUserDoc() && isUnitMemberDoc(getUserDoc());
     }
 
-    function isTrialNotExpired() {
-      return !('isTrial' in getUserDoc())
-        || getUserDoc().isTrial != true
-        || !('trialEndAt' in getUserDoc())
-        || getUserDoc().trialEndAt == null
-        || request.time <= getUserDoc().trialEndAt;
+    function isTrialNotExpiredDoc(u) {
+      return !('isTrial' in u)
+        || u.isTrial != true
+        || !('trialEndDate' in u)
+        || u.trialEndDate == ''
+        || !('trialEndAt' in u)
+        || u.trialEndAt == null
+        || !(u.trialEndAt is timestamp)
+        || request.time <= u.trialEndAt;
     }
 
-    function isActiveUnitUser() {
-      return isUnitMember() && isTrialNotExpired();
+    function isActiveUnitUserDoc(u) {
+      return isUnitMemberDoc(u) && isTrialNotExpiredDoc(u);
     }
 
-    function canAccessUnitName(unitName) {
-      return isUnitMember() && (
-        unitName == getUserDoc().unitName ||
-        unitName.lower() == getUserDoc().unitName.lower() ||
+    // Query-safe unit name matcher (compatible with Firestore `allow list` queries)
+    function canAccessUnitNameDoc(u, unitName) {
+      return isUnitMemberDoc(u) && unitName is string && (
+        ('unitName' in u && u.unitName is string && unitName == u.unitName) ||
         (
-          'allowedUnitNames' in getUserDoc()
-          && getUserDoc().allowedUnitNames is list
-          && (
-            unitName in getUserDoc().allowedUnitNames ||
-            (unitName == 'LAB' && 'Lab' in getUserDoc().allowedUnitNames) ||
-            (unitName == 'Lab' && 'LAB' in getUserDoc().allowedUnitNames)
+          'allowedUnitNames' in u
+          && u.allowedUnitNames is list
+          && unitName in u.allowedUnitNames
+        ) ||
+        (
+          unitName in ['LABORATORIUM', 'Lab', 'LAB'] && (
+            ('unitName' in u && u.unitName is string && u.unitName in ['LABORATORIUM', 'Lab', 'LAB']) ||
+            (
+              'allowedUnitNames' in u
+              && u.allowedUnitNames is list
+              && (
+                'LABORATORIUM' in u.allowedUnitNames ||
+                'Lab' in u.allowedUnitNames ||
+                'LAB' in u.allowedUnitNames
+              )
+            )
+          )
+        ) ||
+        (
+          unitName in ['PATIENT RELATION', 'PR'] && (
+            ('unitName' in u && u.unitName is string && u.unitName in ['PATIENT RELATION', 'PR']) ||
+            (
+              'allowedUnitNames' in u
+              && u.allowedUnitNames is list
+              && (
+                'PATIENT RELATION' in u.allowedUnitNames ||
+                'PR' in u.allowedUnitNames
+              )
+            )
+          )
+        ) ||
+        (
+          unitName in ['HUMAN CAPITAL', 'HC'] && (
+            ('unitName' in u && u.unitName is string && u.unitName in ['HUMAN CAPITAL', 'HC']) ||
+            (
+              'allowedUnitNames' in u
+              && u.allowedUnitNames is list
+              && (
+                'HUMAN CAPITAL' in u.allowedUnitNames ||
+                'HC' in u.allowedUnitNames
+              )
+            )
+          )
+        ) ||
+        (
+          unitName in ['NURSING QUALITY', 'NURSING QUALI', 'NQ'] && (
+            ('unitName' in u && u.unitName is string && u.unitName in ['NURSING QUALITY', 'NURSING QUALI', 'NQ']) ||
+            (
+              'allowedUnitNames' in u
+              && u.allowedUnitNames is list
+              && (
+                'NURSING QUALITY' in u.allowedUnitNames ||
+                'NURSING QUALI' in u.allowedUnitNames ||
+                'NQ' in u.allowedUnitNames
+              )
+            )
           )
         )
       );
+    }
+
+    function canAccessUnitIdDoc(u, unitId) {
+      return isUnitMemberDoc(u) && unitId is string && unitId.size() >= 1 && (
+        ('unitId' in u && u.unitId is string && unitId == u.unitId) ||
+        (
+          'allowedUnitIds' in u
+          && u.allowedUnitIds is list
+          && unitId in u.allowedUnitIds
+        )
+      );
+    }
+
+    function canAccessUnitName(unitName) {
+      return hasUserDoc() && canAccessUnitNameDoc(getUserDoc(), unitName);
+    }
+
+    function canAccessUnitId(unitId) {
+      return hasUserDoc() && canAccessUnitIdDoc(getUserDoc(), unitId);
+    }
+
+    function officialUnitNameMap() {
+      return {
+        'LGL': 'LEGAL',
+        'FMSGA': 'FMS GA',
+        'CSSD': 'CSSD',
+        'FIN': 'FINANCE',
+        'RM': 'REKAM MEDIS',
+        'PR': 'PATIENT RELATION',
+        'IT': 'IT',
+        'BO': 'BUSINESS OFFICE',
+        'COM': 'COMMERCIAL',
+        'PHA': 'FARMASI',
+        'GIZI': 'GIZI',
+        'MED': 'MEDIS',
+        'RAD': 'RADIOLOGI',
+        'MER': 'REHAB MEDIK',
+        'INT': 'INTENSIF',
+        'NQ': 'NURSING QUALI',
+        'MMCK': 'MMCK',
+        'LDR': 'LDR',
+        'IPD8': 'IPD 8',
+        'IPD7': 'IPD 7',
+        'IPD5': 'IPD 5',
+        'HD': 'HD',
+        'CATH': 'CATHLAB',
+        'OT': 'OT',
+        'IGD': 'IGD',
+        'OPD': 'OPD',
+        'PUR': 'PURCHASING',
+        'HC': 'HUMAN CAPITAL',
+        'QR': 'QR',
+        'CRU': 'CRU',
+        'LAB': 'LABORATORIUM',
+        'PPI': 'PPI'
+      };
+    }
+
+    function officialUnitIdMap() {
+      return {
+        'LGL': 'unit_01_lgl',
+        'FMSGA': 'unit_02_fmsga',
+        'CSSD': 'unit_03_cssd',
+        'FIN': 'unit_04_fin',
+        'RM': 'unit_05_rm',
+        'PR': 'unit_06_pr',
+        'IT': 'unit_07_it',
+        'BO': 'unit_08_bo',
+        'COM': 'unit_09_com',
+        'PHA': 'unit_10_pha',
+        'GIZI': 'unit_11_gizi',
+        'MED': 'unit_12_med',
+        'RAD': 'unit_13_rad',
+        'MER': 'unit_14_mer',
+        'INT': 'unit_15_int',
+        'NQ': 'unit_16_nq',
+        'MMCK': 'unit_17_mmck',
+        'LDR': 'unit_18_ldr',
+        'IPD8': 'unit_19_ipd8',
+        'IPD7': 'unit_20_ipd7',
+        'IPD5': 'unit_21_ipd5',
+        'HD': 'unit_22_hd',
+        'CATH': 'unit_23_cath',
+        'OT': 'unit_24_ot',
+        'IGD': 'unit_25_igd',
+        'OPD': 'unit_26_opd',
+        'PUR': 'unit_27_pur',
+        'HC': 'unit_28_hc',
+        'QR': 'unit_29_qr',
+        'CRU': 'unit_30_cru',
+        'LAB': 'unit_31_lab',
+        'PPI': 'unit_32_ppi'
+      };
+    }
+
+    function officialIdToCodeMap() {
+      return {
+        'unit_01_lgl': 'LGL',
+        'unit_02_fmsga': 'FMSGA',
+        'unit_03_cssd': 'CSSD',
+        'unit_04_fin': 'FIN',
+        'unit_05_rm': 'RM',
+        'unit_06_pr': 'PR',
+        'unit_07_it': 'IT',
+        'unit_08_bo': 'BO',
+        'unit_09_com': 'COM',
+        'unit_10_pha': 'PHA',
+        'unit_11_gizi': 'GIZI',
+        'unit_12_med': 'MED',
+        'unit_13_rad': 'RAD',
+        'unit_14_mer': 'MER',
+        'unit_15_int': 'INT',
+        'unit_16_nq': 'NQ',
+        'unit_17_mmck': 'MMCK',
+        'unit_18_ldr': 'LDR',
+        'unit_19_ipd8': 'IPD8',
+        'unit_20_ipd7': 'IPD7',
+        'unit_21_ipd5': 'IPD5',
+        'unit_22_hd': 'HD',
+        'unit_23_cath': 'CATH',
+        'unit_24_ot': 'OT',
+        'unit_25_igd': 'IGD',
+        'unit_26_opd': 'OPD',
+        'unit_27_pur': 'PUR',
+        'unit_28_hc': 'HC',
+        'unit_29_qr': 'QR',
+        'unit_30_cru': 'CRU',
+        'unit_31_lab': 'LAB',
+        'unit_32_ppi': 'PPI'
+      };
+    }
+
+    // Direct unitCode matcher (zero map literals — prevents circular AST expansion)
+    function hasDirectUnitCodeDoc(u, unitCode) {
+      return unitCode is string && unitCode.size() >= 1 && (
+        (
+          'unitCode' in u
+          && u.unitCode is string
+          && unitCode.upper() == u.unitCode.upper()
+        ) ||
+        (
+          'allowedUnitCodes' in u
+          && u.allowedUnitCodes is list
+          && (
+            unitCode in u.allowedUnitCodes ||
+            unitCode.upper() in u.allowedUnitCodes
+          )
+        )
+      );
+    }
+
+    function canAccessUnitCodeDoc(u, unitCode) {
+      return isUnitMemberDoc(u) && unitCode is string && unitCode.size() >= 1 && (
+        hasDirectUnitCodeDoc(u, unitCode) ||
+        (
+          unitCode.upper() in officialUnitNameMap()
+          && canAccessUnitNameDoc(u, officialUnitNameMap()[unitCode.upper()])
+        ) ||
+        (
+          unitCode.upper() in officialUnitIdMap()
+          && canAccessUnitIdDoc(u, officialUnitIdMap()[unitCode.upper()])
+        )
+      );
+    }
+
+    // Lightweight non-list risk access helper (single user-doc fetch, minimal expressions)
+    function matchesRiskOwnerByUnitDoc(u, ownerPrimary, ownerUnitId) {
+      return (
+        ('unitName' in u && u.unitName is string && ownerPrimary is string && (
+          ownerPrimary == u.unitName ||
+          ownerPrimary.trim().upper() == u.unitName.trim().upper()
+        )) ||
+        ('allowedUnitNames' in u && u.allowedUnitNames is list && ownerPrimary is string && ownerPrimary in u.allowedUnitNames) ||
+        ('unitId' in u && u.unitId is string && ownerUnitId is string && ownerUnitId.size() >= 1 && ownerUnitId == u.unitId) ||
+        ('allowedUnitIds' in u && u.allowedUnitIds is list && ownerUnitId is string && ownerUnitId.size() >= 1 && ownerUnitId in u.allowedUnitIds) ||
+        canAccessUnitNameDoc(u, ownerPrimary) ||
+        (ownerPrimary is string && hasDirectUnitCodeDoc(u, ownerPrimary.trim().upper())) ||
+        (
+          ownerUnitId is string
+          && ownerUnitId in officialIdToCodeMap()
+          && hasDirectUnitCodeDoc(u, officialIdToCodeMap()[ownerUnitId])
+        )
+      );
+    }
+
+    function canActiveUnitAccessRiskDoc(u, ownerPrimary, ownerUnitId) {
+      return isActiveUnitUserDoc(u) && matchesRiskOwnerByUnitDoc(u, ownerPrimary, ownerUnitId);
+    }
+
+    function canActiveUnitAccessRisk(ownerPrimary, ownerUnitId) {
+      return hasUserDoc() && canActiveUnitAccessRiskDoc(getUserDoc(), ownerPrimary, ownerUnitId);
+    }
+
+    function canActorWriteRisk(ownerPrimary, ownerUnitId) {
+      return isBootstrappedAdmin() || (
+        hasUserDoc() && (
+          isAdminQrDoc(getUserDoc()) ||
+          canActiveUnitAccessRiskDoc(getUserDoc(), ownerPrimary, ownerUnitId)
+        )
+      );
+    }
+
+    function canUnitReadRiskDoc(u, ownerPrimary, ownerUnitId) {
+      return isUnitMemberDoc(u) && matchesRiskOwnerByUnitDoc(u, ownerPrimary, ownerUnitId);
+    }
+
+    function canUnitReadRisk(ownerPrimary, ownerUnitId) {
+      return hasUserDoc() && canUnitReadRiskDoc(getUserDoc(), ownerPrimary, ownerUnitId);
+    }
+
+    function canActiveUnitWriteCounterDoc(u, scope, unitCode) {
+      return isActiveUnitUserDoc(u) && (
+        (scope == 'mhg' && unitCode == 'MHG') ||
+        (scope == 'unit' && canAccessUnitCodeDoc(u, unitCode))
+      );
+    }
+
+    function canActiveUnitWriteCounter(scope, unitCode) {
+      return hasUserDoc() && canActiveUnitWriteCounterDoc(getUserDoc(), scope, unitCode);
     }
 
     // =========================================================================
@@ -104,7 +391,7 @@ service cloud.firestore {
           'uid', 'name', 'username', 'email', 'role',
           'unitId', 'unitName', 'unitCode', 'active',
           'jobRole', 'jobLevel', 'fullJobTitle',
-          'allowedUnitIds', 'allowedUnitNames',
+          'allowedUnitIds', 'allowedUnitNames', 'allowedUnitCodes',
           'isTrial', 'trialStartDate', 'trialEndDate', 'trialEndAt',
           'lastLoginAt', 'createdAt', 'updatedAt'
         ])
@@ -123,6 +410,7 @@ service cloud.firestore {
         && (!('fullJobTitle' in data) || (data.fullJobTitle is string && data.fullJobTitle.size() <= 150))
         && (!('allowedUnitIds' in data) || (data.allowedUnitIds is list && data.allowedUnitIds.size() <= 40))
         && (!('allowedUnitNames' in data) || (data.allowedUnitNames is list && data.allowedUnitNames.size() <= 40))
+        && (!('allowedUnitCodes' in data) || (data.allowedUnitCodes is list && data.allowedUnitCodes.size() <= 40))
         && (!('isTrial' in data) || data.isTrial is bool)
         && (!('trialStartDate' in data) || (data.trialStartDate is string && data.trialStartDate.size() <= 10 && data.trialStartDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
         && (!('trialEndDate' in data) || (data.trialEndDate is string && data.trialEndDate.size() <= 10 && data.trialEndDate.matches('^(\\d{4}-\\d{2}-\\d{2})?$')))
@@ -176,8 +464,16 @@ service cloud.firestore {
         && ev.keys().hasOnly(['severity', 'likelihood', 'status', 'notes'])
         && (ev.severity == null || (ev.severity is int && ev.severity >= 1 && ev.severity <= 5))
         && (ev.likelihood == null || (ev.likelihood is int && ev.likelihood >= 1 && ev.likelihood <= 5))
-        && ev.status in ['Done', 'On Progress', 'Belum Dievaluasi', 'Closed']
+        && ev.status in ['Done', 'On Progress', 'Not Yet', 'Belum Dievaluasi', 'Closed']
         && ev.notes is string && ev.notes.size() <= 500;
+    }
+
+    function isValidMhgCategoryCode(code) {
+      return code is string && code in ['O', 'CPS', 'S', 'F', 'HC', 'CO', 'IT', 'H'];
+    }
+
+    function isValidCategoryCode(code) {
+      return code is string && code in ['O', 'CPS', 'S', 'F', 'FIN', 'HC', 'CO', 'IT', 'H'];
     }
 
     function isValidRisk(data) {
@@ -209,8 +505,14 @@ service cloud.firestore {
         && data.ownerPrimary is string && data.ownerPrimary.size() >= 2 && data.ownerPrimary.size() <= 80
         && data.ownerUnitId is string && data.ownerUnitId.size() >= 1 && data.ownerUnitId.size() <= 64
         && data.ownerAdditional is string && data.ownerAdditional.size() <= 500
-        && data.severity is int && data.severity >= 1 && data.severity <= 5
-        && data.likelihood is int && data.likelihood >= 1 && data.likelihood <= 5
+        && (
+          (data.severity == null && 'originSemester' in data && data.originSemester == 'S2') ||
+          (data.severity is int && data.severity >= 1 && data.severity <= 5)
+        )
+        && (
+          (data.likelihood == null && 'originSemester' in data && data.originSemester == 'S2') ||
+          (data.likelihood is int && data.likelihood >= 1 && data.likelihood <= 5)
+        )
         && data.mitigationPlan is list && data.mitigationPlan.size() >= 1 && data.mitigationPlan.size() <= 30
         && data.mitigationPlan[0] is string && data.mitigationPlan[0].size() <= 1000
         && data.dueDate is string && data.dueDate.size() <= 20
@@ -227,13 +529,48 @@ service cloud.firestore {
 
     function isValidCounter(data) {
       return data.keys().hasAll(['scope', 'year', 'categoryCode', 'unitCode', 'lastSeq', 'updatedAt'])
-        && data.keys().hasOnly(['scope', 'year', 'categoryCode', 'unitCode', 'lastSeq', 'updatedAt'])
+        && data.keys().hasOnly(['scope', 'year', 'categoryCode', 'unitCode', 'lastSeq', 'usedSeqs', 'updatedAt'])
         && data.scope in ['mhg', 'unit']
         && data.year is int && data.year >= 2026 && data.year <= 2100
         && data.categoryCode is string && data.categoryCode.size() >= 1 && data.categoryCode.size() <= 10 && data.categoryCode.matches('^[A-Z]+$')
         && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 20 && data.unitCode.matches('^[A-Z0-9_\\-]+$')
         && data.lastSeq is int && data.lastSeq >= 0 && data.lastSeq <= 999999
+        && (!('usedSeqs' in data) || (data.usedSeqs is list && data.usedSeqs.size() <= 5000))
         && data.updatedAt is timestamp;
+    }
+
+    function isValidRiskAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'riskId', 'year', 'riskCodeMhg', 'riskCodeUnit', 'category',
+          'ownerPrimary', 'action', 'summary', 'actorUid', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'riskId', 'year', 'riskCodeMhg', 'riskCodeUnit', 'category',
+          'ownerPrimary', 'action', 'semester', 'summary',
+          'beforeGrading', 'afterGrading', 'beforeStatus', 'afterStatus',
+          'actorUid', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.riskId is string && data.riskId.size() >= 1 && data.riskId.size() <= 128
+        && data.year is int && data.year >= 2026 && data.year <= 2100
+        && data.riskCodeMhg is string && data.riskCodeMhg.size() >= 1 && data.riskCodeMhg.size() <= 40
+        && data.riskCodeUnit is string && data.riskCodeUnit.size() >= 1 && data.riskCodeUnit.size() <= 40
+        && data.category in [
+          'Operational', 'Clinical/Patient Safety', 'Strategic', 'Financial',
+          'Human Capital', 'Legal/Regulatory', 'Technology', 'Hazard'
+        ]
+        && data.ownerPrimary is string && data.ownerPrimary.size() >= 2 && data.ownerPrimary.size() <= 80
+        && data.action in ['create', 'update', 'priority_toggle', 'evaluation_update', 'semester_continuity', 'delete']
+        && (!('semester' in data) || data.semester in ['S1', 'S2', 'ALL'])
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 600
+        && (!('beforeGrading' in data) || (data.beforeGrading is string && data.beforeGrading.size() <= 30))
+        && (!('afterGrading' in data) || (data.afterGrading is string && data.afterGrading.size() <= 30))
+        && (!('beforeStatus' in data) || (data.beforeStatus is string && data.beforeStatus.size() <= 30))
+        && (!('afterStatus' in data) || (data.afterStatus is string && data.afterStatus.size() <= 30))
+        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole in ['admin_qr', 'unit']
+        && data.createdAt is timestamp;
     }
 
     function isValidSystemMeta(data) {
@@ -374,9 +711,9 @@ service cloud.firestore {
     // =========================================================================
     match /units/{unitId} {
       allow get: if isSignedIn() && isValidId(unitId) && (
-        isAdminQr() || isActiveUnitUser()
+        isAdminQr() || isUnitMember()
       );
-      allow list: if isAdminQr() || isActiveUnitUser();
+      allow list: if isAdminQr() || isUnitMember();
       allow create: if isSignedIn()
         && isValidId(unitId)
         && isValidUnit(incoming())
@@ -399,9 +736,12 @@ service cloud.firestore {
     // =========================================================================
     match /risks/{riskId} {
       allow get: if isSignedIn() && isValidId(riskId) && (
-        isAdminQr() || canAccessUnitName(existing().ownerPrimary)
+        isAdminQr() ||
+        canUnitReadRisk(existing().ownerPrimary, existing().ownerUnitId)
       );
-      allow list: if isAdminQr() || canAccessUnitName(resource.data.ownerPrimary);
+      allow list: if isAdminQr() ||
+        canAccessUnitName(resource.data.ownerPrimary) ||
+        canAccessUnitId(resource.data.ownerUnitId);
       allow create: if isSignedIn()
         && isValidId(riskId)
         && isValidRisk(incoming())
@@ -411,10 +751,7 @@ service cloud.firestore {
         && incoming().createdByUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (
-          isAdminQr() ||
-          (isActiveUnitUser() && canAccessUnitName(incoming().ownerPrimary))
-        );
+        && canActorWriteRisk(incoming().ownerPrimary, incoming().ownerUnitId);
       allow update: if isSignedIn()
         && isValidId(riskId)
         && isValidRisk(incoming())
@@ -429,8 +766,7 @@ service cloud.firestore {
         && (
           isAdminQr() ||
           (
-            isActiveUnitUser()
-            && canAccessUnitName(existing().ownerPrimary)
+            canActiveUnitAccessRisk(existing().ownerPrimary, existing().ownerUnitId)
             && incoming().ownerPrimary == existing().ownerPrimary
             && incoming().ownerUnitId == existing().ownerUnitId
             && (
@@ -451,20 +787,22 @@ service cloud.firestore {
             )
           )
         );
-      allow delete: if isSignedIn() && isValidId(riskId) && (
-        isAdminQr() || (isActiveUnitUser() && canAccessUnitName(existing().ownerPrimary))
-      );
+      allow delete: if isSignedIn()
+        && isValidId(riskId)
+        && canActorWriteRisk(existing().ownerPrimary, existing().ownerUnitId);
     }
 
     // =========================================================================
-    // Collection 6: /risk_counters/{counterId} (Atomic Risk Code counters)
+    // Collection 6: /risk_counters/{counterId} (Atomic Risk Code registries)
     // =========================================================================
     match /risk_counters/{counterId} {
       allow get: if isSignedIn() && isValidId(counterId) && (
         isAdminQr() || (
-          isActiveUnitUser() && (
-            counterId.matches('^mhg_20[2-9][0-9]_[A-Z]+$') ||
-            counterId.matches('^unit_20[2-9][0-9]_[A-Z0-9_\\-]+_[A-Z]+$')
+          isUnitMember() && (
+            counterId.matches('^mhg_(20[2-9][0-9]|2100)$') ||
+            counterId.matches('^unit_(20[2-9][0-9]|2100)_[A-Z0-9_\\-]+$') ||
+            counterId.matches('^mhg_(20[2-9][0-9]|2100)_[A-Z]+$') ||
+            counterId.matches('^unit_(20[2-9][0-9]|2100)_[A-Z0-9_\\-]+_[A-Z]+$')
           )
         )
       );
@@ -476,11 +814,26 @@ service cloud.firestore {
         && (
           isAdminQr() ||
           (
-            isActiveUnitUser()
-            && incoming().lastSeq == 1
+            canActiveUnitWriteCounter(incoming().scope, incoming().unitCode)
+            && 'usedSeqs' in incoming()
+            && incoming().usedSeqs is list
+            && incoming().lastSeq >= 1
+            && incoming().usedSeqs.size() >= 1
+            && incoming().usedSeqs.size() <= 500
             && (
-              (incoming().scope == 'mhg' && incoming().unitCode == 'MHG') ||
-              (incoming().scope == 'unit' && incoming().unitCode == getUserDoc().unitCode)
+              (
+                incoming().scope == 'mhg'
+                && isValidMhgCategoryCode(incoming().categoryCode)
+                && incoming().unitCode == 'MHG'
+                && counterId.matches('^mhg_(20[2-9][0-9]|2100)_[A-Z]+$')
+                && counterId == 'mhg_' + string(incoming().year) + '_' + incoming().categoryCode
+              ) ||
+              (
+                incoming().scope == 'unit'
+                && isValidCategoryCode(incoming().categoryCode)
+                && counterId.matches('^unit_(20[2-9][0-9]|2100)_[A-Z0-9_\\-]+_[A-Z]+$')
+                && counterId == 'unit_' + string(incoming().year) + '_' + incoming().unitCode + '_' + incoming().categoryCode
+              )
             )
           )
         );
@@ -495,12 +848,33 @@ service cloud.firestore {
         && (
           isAdminQr() ||
           (
-            isActiveUnitUser()
-            && incoming().lastSeq == existing().lastSeq + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'updatedAt'])
+            canActiveUnitWriteCounter(existing().scope, existing().unitCode)
+            && 'usedSeqs' in incoming()
+            && incoming().usedSeqs is list
             && (
-              existing().scope == 'mhg' ||
-              existing().unitCode == getUserDoc().unitCode
+              (
+                'usedSeqs' in existing()
+                && existing().usedSeqs is list
+                && incoming().usedSeqs.size() <= existing().usedSeqs.size() + 1
+                && (
+                  existing().usedSeqs.size() == 0 ||
+                  incoming().usedSeqs.size() >= existing().usedSeqs.size() - 1
+                )
+              ) ||
+              (
+                (!('usedSeqs' in existing()) || !(existing().usedSeqs is list))
+                && incoming().usedSeqs.size() >= 1
+                && incoming().usedSeqs.size() <= 500
+              )
+            )
+            && (
+              (incoming().usedSeqs.size() == 0 && incoming().lastSeq == 0) ||
+              (incoming().usedSeqs.size() >= 1 && incoming().lastSeq >= 1)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'usedSeqs', 'updatedAt'])
+            && (
+              (existing().scope == 'mhg' && (isValidMhgCategoryCode(existing().categoryCode) || existing().categoryCode == 'ALL') && existing().unitCode == 'MHG') ||
+              (existing().scope == 'unit' && (isValidCategoryCode(existing().categoryCode) || existing().categoryCode == 'ALL'))
             )
           )
         );
@@ -560,6 +934,33 @@ service cloud.firestore {
         && incoming().adminUid == request.auth.uid
         && incoming().createdAt == request.time
         && isAdminQr();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 10: /risk_audit_logs/{logId} (Immutable Risk Change History)
+    // =========================================================================
+    match /risk_audit_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (
+        isAdminQr() || canAccessUnitName(existing().ownerPrimary)
+      );
+      allow list: if isSignedIn() && (
+        isAdminQr() || canAccessUnitName(resource.data.ownerPrimary)
+      );
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidRiskAuditLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (isAdminQr() && incoming().actorRole == 'admin_qr') ||
+          (
+            incoming().actorRole == 'unit'
+            && canActiveUnitAccessRisk(incoming().ownerPrimary, '')
+          )
+        );
       allow update: if false;
       allow delete: if false;
     }

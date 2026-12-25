@@ -18,7 +18,36 @@ export function getAvailableRiskYears(
 
 export type RiskGrading = 'LOW' | 'MODERATE' | 'HIGH';
 
-export type EvaluationStatus = 'Done' | 'On Progress' | 'Belum Dievaluasi' | 'Closed';
+export type EvaluationStatus = 'Done' | 'On Progress' | 'Not Yet' | 'Belum Dievaluasi' | 'Closed';
+
+export type RiskAuditAction =
+  | 'create'
+  | 'update'
+  | 'priority_toggle'
+  | 'evaluation_update'
+  | 'semester_continuity'
+  | 'delete';
+
+export interface RiskAuditLogRecord {
+  id: string;
+  riskId: string;
+  year: RiskYear;
+  riskCodeMhg: string;
+  riskCodeUnit: string;
+  category: RiskCategoryName;
+  ownerPrimary: string;
+  action: RiskAuditAction;
+  semester?: 'S1' | 'S2' | 'ALL';
+  summary: string;
+  beforeGrading?: string;
+  afterGrading?: string;
+  beforeStatus?: string;
+  afterStatus?: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'admin_qr' | 'unit';
+  createdAt: string;
+}
 
 export type RiskCategoryName =
   | 'Operational'
@@ -95,6 +124,7 @@ export interface AuthUser {
   fullJobTitle?: string;
   allowedUnitIds?: string[];
   allowedUnitNames?: string[];
+  allowedUnitCodes?: string[];
   isTrial?: boolean;
   trialStartDate?: string; // YYYY-MM-DD
   trialEndDate?: string; // YYYY-MM-DD
@@ -116,6 +146,7 @@ export interface UserAccountRecord {
   fullJobTitle?: string;
   allowedUnitIds?: string[];
   allowedUnitNames?: string[];
+  allowedUnitCodes?: string[];
   isTrial?: boolean;
   trialStartDate?: string; // YYYY-MM-DD
   trialEndDate?: string; // YYYY-MM-DD
@@ -315,8 +346,8 @@ export interface RiskItem {
   ownerPrimary: string;
   ownerUnitId?: string;
   ownerAdditional: string;
-  severity: number; // 1-5
-  likelihood: number; // 1-5
+  severity: number | null; // 1-5 (null for New Risk - Semester 2)
+  likelihood: number | null; // 1-5 (null for New Risk - Semester 2)
   mitigationPlan: string[];
   dueDate?: string; // YYYY-MM-DD
   dueDateMonth: string;
@@ -413,7 +444,7 @@ export const MHKN_UNITS: UnitDef[] = [
   { id: 3, docId: 'unit_03_cssd', name: 'CSSD', code: 'CSSD' },
   { id: 4, docId: 'unit_04_fin', name: 'FINANCE', code: 'FIN' },
   { id: 5, docId: 'unit_05_rm', name: 'REKAM MEDIS', code: 'RM' },
-  { id: 6, docId: 'unit_06_pr', name: 'PR', code: 'PR' },
+  { id: 6, docId: 'unit_06_pr', name: 'PATIENT RELATION', code: 'PR' },
   { id: 7, docId: 'unit_07_it', name: 'IT', code: 'IT' },
   { id: 8, docId: 'unit_08_bo', name: 'BUSINESS OFFICE', code: 'BO' },
   { id: 9, docId: 'unit_09_com', name: 'COMMERCIAL', code: 'COM' },
@@ -435,10 +466,10 @@ export const MHKN_UNITS: UnitDef[] = [
   { id: 25, docId: 'unit_25_igd', name: 'IGD', code: 'IGD' },
   { id: 26, docId: 'unit_26_opd', name: 'OPD', code: 'OPD' },
   { id: 27, docId: 'unit_27_pur', name: 'PURCHASING', code: 'PUR' },
-  { id: 28, docId: 'unit_28_hc', name: 'HC', code: 'HC' },
+  { id: 28, docId: 'unit_28_hc', name: 'HUMAN CAPITAL', code: 'HC' },
   { id: 29, docId: 'unit_29_qr', name: 'QR', code: 'QR' },
   { id: 30, docId: 'unit_30_cru', name: 'CRU', code: 'CRU' },
-  { id: 31, docId: 'unit_31_lab', name: 'Lab', code: 'LAB' },
+  { id: 31, docId: 'unit_31_lab', name: 'LABORATORIUM', code: 'LAB' },
   { id: 32, docId: 'unit_32_ppi', name: 'PPI', code: 'PPI' },
 ];
 
@@ -451,8 +482,20 @@ export const DEFAULT_HOSPITAL_UNITS: HospitalUnit[] = MHKN_UNITS.map((u) => ({
   active: true,
 }));
 
+export const UNIT_NAME_ALIASES: Record<string, string> = {
+  lab: 'LABORATORIUM',
+  laboratorium: 'LABORATORIUM',
+  pr: 'PATIENT RELATION',
+  'patient relation': 'PATIENT RELATION',
+  hc: 'HUMAN CAPITAL',
+  'human capital': 'HUMAN CAPITAL',
+};
+
 export function normalizeUnitNameKey(name?: string | null): string {
-  return (name ?? '').trim().toLowerCase();
+  const raw = (name ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  const aliased = UNIT_NAME_ALIASES[raw];
+  return aliased ? aliased.toLowerCase() : raw;
 }
 
 export function isSameUnitName(a?: string | null, b?: string | null): boolean {
@@ -462,8 +505,12 @@ export function isSameUnitName(a?: string | null, b?: string | null): boolean {
 }
 
 export function getCanonicalUnitName(name: string): string {
-  const match = MHKN_UNITS.find((u) => isSameUnitName(u.name, name));
-  return match ? match.name : name.trim();
+  const trimmed = (name ?? '').trim();
+  if (!trimmed) return '';
+  const aliased = UNIT_NAME_ALIASES[trimmed.toLowerCase()];
+  if (aliased) return aliased;
+  const match = MHKN_UNITS.find((u) => isSameUnitName(u.name, trimmed));
+  return match ? match.name : trimmed;
 }
 
 export function expandUnitNameVariants(names: string[]): string[] {
@@ -474,8 +521,13 @@ export function expandUnitNameVariants(names: string[]): string[] {
     out.add(trimmed);
     const canonical = getCanonicalUnitName(trimmed);
     out.add(canonical);
-    if (canonical === 'Lab') {
+    if (canonical === 'LABORATORIUM') {
+      out.add('Lab');
       out.add('LAB');
+    } else if (canonical === 'PATIENT RELATION') {
+      out.add('PR');
+    } else if (canonical === 'HUMAN CAPITAL') {
+      out.add('HC');
     }
   }
   return Array.from(out);
@@ -506,10 +558,11 @@ export function parseOwnerAdditionalUnits(raw?: string | null): {
     // Strip legacy " — PIC Name" / " – PIC Name" / " - PIC Name" suffix if present
     const unitOnly = trimmed.split(/\s+[—–-]\s+/)[0].trim();
     if (!unitOnly) continue;
-    const key = unitOnly.toLowerCase();
+    const canonical = getCanonicalUnitName(unitOnly);
+    const key = normalizeUnitNameKey(canonical);
     if (seen.has(key)) continue;
     seen.add(key);
-    units.push(unitOnly);
+    units.push(canonical);
   }
 
   return { notApplicable: false, units };
@@ -609,6 +662,15 @@ export function calculateScore(severity: number, likelihood: number): number {
   return severity * likelihood;
 }
 
+export function getInherentScore(
+  risk: Pick<RiskItem, 'severity' | 'likelihood'>
+): number | null {
+  if (risk.severity === null || risk.likelihood === null) return null;
+  if (!Number.isFinite(risk.severity) || !Number.isFinite(risk.likelihood)) return null;
+  if (risk.severity < 1 || risk.likelihood < 1) return null;
+  return risk.severity * risk.likelihood;
+}
+
 /**
  * Klasifikasi Risk Level MHKN:
  * - LOW: 1–4 (Hijau)
@@ -622,22 +684,32 @@ export function getRiskGrading(score: number): RiskGrading {
 }
 
 export function getResidualScore(evalData: SemesterEvaluation): number | null {
-  if (evalData.severity === null || evalData.likelihood === null) return null;
-  return evalData.severity * evalData.likelihood;
+  if (!hasEvalScores(evalData)) return null;
+  return evalData.severity! * evalData.likelihood!;
 }
 
 export function calculateRpnPercentage(
-  inherentScore: number,
+  inherentScore: number | null,
   residualScore: number | null
 ): number | null {
-  if (residualScore === null || inherentScore <= 0) return null;
+  if (inherentScore === null || residualScore === null || inherentScore <= 0) return null;
   return Math.round(((inherentScore - residualScore) / inherentScore) * 100);
+}
+
+export function hasEvalScores(evalData: SemesterEvaluation): boolean {
+  return (
+    evalData.severity !== null &&
+    evalData.likelihood !== null &&
+    Number.isFinite(evalData.severity) &&
+    Number.isFinite(evalData.likelihood) &&
+    evalData.severity >= 1 &&
+    evalData.likelihood >= 1
+  );
 }
 
 export function isEvaluated(evalData: SemesterEvaluation): boolean {
   return (
-    evalData.severity !== null &&
-    evalData.likelihood !== null &&
+    hasEvalScores(evalData) &&
     evalData.status !== 'Belum Dievaluasi'
   );
 }
@@ -661,19 +733,31 @@ export function isNewSemester2Risk(risk: RiskItem): boolean {
   return getRiskOriginSemester(risk) === 'S2' || getRiskActiveSemesters(risk) === 'S2_ONLY';
 }
 
+export function hasSemester2Evaluation(risk: Pick<RiskItem, 'semester2'>): boolean {
+  return hasEvalScores(risk.semester2) || risk.semester2.status !== 'Belum Dievaluasi';
+}
+
 export function isVisibleInSemester(risk: RiskItem, semester: 'S1' | 'S2'): boolean {
   const active = getRiskActiveSemesters(risk);
   const origin = getRiskOriginSemester(risk);
   if (semester === 'S1') {
     return origin !== 'S2' && active !== 'S2_ONLY';
   }
-  // Semester 2 includes continuing S1->S2 risks and New Risk - Semester 2
-  return active === 'BOTH' || active === 'S2_ONLY' || origin === 'S2';
+  // Semester 2 includes continuing S1->S2 risks, New Risk - Semester 2,
+  // and ANY existing risk that already has a Semester 2 evaluation record.
+  return (
+    active === 'BOTH' ||
+    active === 'S2_ONLY' ||
+    origin === 'S2' ||
+    hasSemester2Evaluation(risk)
+  );
 }
 
 export function getSemesterRelation(risk: RiskItem): 'new_s2' | 'continuing' | 's1_only' {
   if (isNewSemester2Risk(risk)) return 'new_s2';
-  if (getRiskActiveSemesters(risk) === 'S1_ONLY') return 's1_only';
+  if (getRiskActiveSemesters(risk) === 'S1_ONLY' && !hasSemester2Evaluation(risk)) {
+    return 's1_only';
+  }
   return 'continuing';
 }
 
@@ -694,9 +778,9 @@ export function resolveActiveEvaluation(
   risk: RiskItem,
   period: 'ALL' | 'S1' | 'S2'
 ): ResolvedEvaluationView {
-  const inherent = calculateScore(risk.severity, risk.likelihood);
+  const inherent = getInherentScore(risk);
   const newS2 = isNewSemester2Risk(risk);
-  const activeSem = getRiskActiveSemesters(risk);
+  const hasS2Eval = hasSemester2Evaluation(risk);
 
   let periodUsed: 'S1' | 'S2' | 'NONE' = 'NONE';
   let evalData: SemesterEvaluation | null = null;
@@ -719,7 +803,7 @@ export function resolveActiveEvaluation(
     periodUsed = 'S1';
     evalData = risk.semester1;
   } else if (period === 'S2') {
-    if (activeSem === 'S1_ONLY') {
+    if (!isVisibleInSemester(risk, 'S2')) {
       return {
         periodUsed: 'NONE',
         isNa: true,
@@ -733,22 +817,30 @@ export function resolveActiveEvaluation(
         evaluated: false,
       };
     }
-    periodUsed = 'S2';
-    evalData = risk.semester2;
+    if (newS2 || hasEvalScores(risk.semester2) || risk.semester2.status !== 'Belum Dievaluasi') {
+      periodUsed = 'S2';
+      evalData = risk.semester2;
+    } else if (hasEvalScores(risk.semester1) || risk.semester1.status !== 'Belum Dievaluasi') {
+      periodUsed = 'S1';
+      evalData = risk.semester1;
+    } else {
+      periodUsed = 'S2';
+      evalData = risk.semester2;
+    }
   } else {
     if (newS2) {
       periodUsed = 'S2';
       evalData = risk.semester2;
-    } else if (activeSem === 'S1_ONLY') {
+    } else if (!isVisibleInSemester(risk, 'S2')) {
       periodUsed = 'S1';
       evalData = risk.semester1;
-    } else if (isEvaluated(risk.semester2)) {
+    } else if (isEvaluated(risk.semester2) || hasEvalScores(risk.semester2)) {
       periodUsed = 'S2';
       evalData = risk.semester2;
-    } else if (isEvaluated(risk.semester1)) {
+    } else if (isEvaluated(risk.semester1) || hasEvalScores(risk.semester1)) {
       periodUsed = 'S1';
       evalData = risk.semester1;
-    } else if (risk.semester2.status !== 'Belum Dievaluasi') {
+    } else if (hasS2Eval) {
       periodUsed = 'S2';
       evalData = risk.semester2;
     } else {
@@ -792,28 +884,149 @@ export function resolveMatrixCoordinates(
   if (period === 'S2' && !isVisibleInSemester(risk, 'S2')) return null;
 
   if (period === 'S1') {
-    if (isEvaluated(risk.semester1) && risk.semester1.severity !== null && risk.semester1.likelihood !== null) {
-      const score = calculateScore(risk.semester1.severity, risk.semester1.likelihood);
-      return { severity: risk.semester1.severity, likelihood: risk.semester1.likelihood, score, grading: getRiskGrading(score), source: 'residual_s1' };
+    // Semester 1 strictly uses the original Semester 1 baseline assessment (Severity × Likelihood)
+    // and must NEVER be overwritten by post-mitigation residual evaluations.
+    if (
+      risk.severity !== null &&
+      risk.likelihood !== null &&
+      Number.isFinite(risk.severity) &&
+      Number.isFinite(risk.likelihood) &&
+      risk.severity >= 1 &&
+      risk.likelihood >= 1
+    ) {
+      const score = calculateScore(risk.severity, risk.likelihood);
+      return {
+        severity: risk.severity,
+        likelihood: risk.likelihood,
+        score,
+        grading: getRiskGrading(score),
+        source: 'inherent',
+      };
     }
+    if (hasEvalScores(risk.semester1)) {
+      const s = risk.semester1.severity!;
+      const l = risk.semester1.likelihood!;
+      const score = calculateScore(s, l);
+      return { severity: s, likelihood: l, score, grading: getRiskGrading(score), source: 'residual_s1' };
+    }
+    return null;
   } else if (period === 'S2') {
-    if (isEvaluated(risk.semester2) && risk.semester2.severity !== null && risk.semester2.likelihood !== null) {
-      const score = calculateScore(risk.semester2.severity, risk.semester2.likelihood);
-      return { severity: risk.semester2.severity, likelihood: risk.semester2.likelihood, score, grading: getRiskGrading(score), source: 'residual_s2' };
+    // Semester 2 uses the latest post-mitigation evaluation:
+    // 1) Semester 2 evaluation (covers New Risk - Semester 2 and S1 risks re-evaluated in S2)
+    // 2) Continuing S1-origin risks already evaluated in Evaluasi Semester (semester1 residual)
+    // Never falls back to initial S1 inherent baseline for unevaluated risks.
+    if (hasEvalScores(risk.semester2)) {
+      const s = risk.semester2.severity!;
+      const l = risk.semester2.likelihood!;
+      const score = calculateScore(s, l);
+      return { severity: s, likelihood: l, score, grading: getRiskGrading(score), source: 'residual_s2' };
     }
+    if (!isNewSemester2Risk(risk) && hasEvalScores(risk.semester1)) {
+      const s = risk.semester1.severity!;
+      const l = risk.semester1.likelihood!;
+      const score = calculateScore(s, l);
+      return { severity: s, likelihood: l, score, grading: getRiskGrading(score), source: 'residual_s1' };
+    }
+    return null;
   } else {
-    if (isVisibleInSemester(risk, 'S2') && isEvaluated(risk.semester2) && risk.semester2.severity !== null && risk.semester2.likelihood !== null) {
-      const score = calculateScore(risk.semester2.severity, risk.semester2.likelihood);
-      return { severity: risk.semester2.severity, likelihood: risk.semester2.likelihood, score, grading: getRiskGrading(score), source: 'residual_s2' };
+    if (isVisibleInSemester(risk, 'S2') && hasEvalScores(risk.semester2)) {
+      const s = risk.semester2.severity!;
+      const l = risk.semester2.likelihood!;
+      const score = calculateScore(s, l);
+      return { severity: s, likelihood: l, score, grading: getRiskGrading(score), source: 'residual_s2' };
     }
-    if (isVisibleInSemester(risk, 'S1') && isEvaluated(risk.semester1) && risk.semester1.severity !== null && risk.semester1.likelihood !== null) {
-      const score = calculateScore(risk.semester1.severity, risk.semester1.likelihood);
-      return { severity: risk.semester1.severity, likelihood: risk.semester1.likelihood, score, grading: getRiskGrading(score), source: 'residual_s1' };
+    if (isVisibleInSemester(risk, 'S1') && hasEvalScores(risk.semester1)) {
+      const s = risk.semester1.severity!;
+      const l = risk.semester1.likelihood!;
+      const score = calculateScore(s, l);
+      return { severity: s, likelihood: l, score, grading: getRiskGrading(score), source: 'residual_s1' };
     }
   }
 
-  const score = calculateScore(risk.severity, risk.likelihood);
-  return { severity: risk.severity, likelihood: risk.likelihood, score, grading: getRiskGrading(score), source: 'inherent' };
+  // Fallback to initial inherent score ONLY for ALL when it exists (null for New Risk - Semester 2)
+  if (risk.severity !== null && risk.likelihood !== null && risk.severity >= 1 && risk.likelihood >= 1) {
+    const score = calculateScore(risk.severity, risk.likelihood);
+    return {
+      severity: risk.severity,
+      likelihood: risk.likelihood,
+      score,
+      grading: getRiskGrading(score),
+      source: 'inherent',
+    };
+  }
+
+  return null;
+}
+
+export interface EffectiveRiskGrading {
+  score: number;
+  grading: RiskGrading;
+  source: 'residual_s1' | 'residual_s2' | 'inherent';
+  isNa: boolean;
+}
+
+/**
+ * Resolves the effective score & grading for a risk in the requested semester period.
+ * - S1: uses original Semester 1 initial assessment (never overwritten by residual evaluations).
+ * - S2: uses latest post-mitigation evaluation (semester2 first, then continuing semester1 residual) & New Risk S2; never inherits S1 initial inherent baseline.
+ * - ALL: uses latest active scored semester (S2 -> S1), otherwise falls back to inherent (if non-null).
+ * Returns `isNa: true` when the risk does not belong to the requested semester or has no score yet.
+ */
+export function resolveEffectiveRiskGrading(
+  risk: RiskItem,
+  period: 'ALL' | 'S1' | 'S2'
+): EffectiveRiskGrading {
+  const point = resolveMatrixCoordinates(risk, period);
+  if (!point) {
+    return {
+      score: 0,
+      grading: 'LOW',
+      source: 'inherent',
+      isNa: true,
+    };
+  }
+  return {
+    score: point.score,
+    grading: point.grading,
+    source: point.source,
+    isNa: false,
+  };
+}
+
+/**
+ * Compares two Risk Code strings numerically by trailing sequence (001, 002, ..., 009, 010),
+ * breaking ties naturally with locale numeric comparison.
+ */
+export function compareRiskCodeStrings(
+  codeA: string,
+  codeB: string,
+  dir: 'asc' | 'desc' = 'asc'
+): number {
+  const seqA = parseRiskCodeSeq(codeA);
+  const seqB = parseRiskCodeSeq(codeB);
+  const sign = dir === 'asc' ? 1 : -1;
+
+  if (seqA !== null && seqB !== null && seqA !== seqB) {
+    return (seqA - seqB) * sign;
+  }
+
+  return codeA.localeCompare(codeB, undefined, { numeric: true, sensitivity: 'base' }) * sign;
+}
+
+export function compareRisksByCode(
+  a: Pick<RiskItem, 'riskCodeMhg' | 'riskCodeUnit'>,
+  b: Pick<RiskItem, 'riskCodeMhg' | 'riskCodeUnit'>,
+  dir: 'asc' | 'desc' = 'asc',
+  field: 'mhg' | 'unit' = 'mhg'
+): number {
+  const primaryA = field === 'unit' ? a.riskCodeUnit : a.riskCodeMhg;
+  const primaryB = field === 'unit' ? b.riskCodeUnit : b.riskCodeMhg;
+  const primaryCmp = compareRiskCodeStrings(primaryA, primaryB, dir);
+  if (primaryCmp !== 0) return primaryCmp;
+
+  const secondaryA = field === 'unit' ? a.riskCodeMhg : a.riskCodeUnit;
+  const secondaryB = field === 'unit' ? b.riskCodeMhg : b.riskCodeUnit;
+  return compareRiskCodeStrings(secondaryA, secondaryB, dir);
 }
 
 export type MatrixLegendLevel = 'Catastrophic' | 'Unacceptable' | 'Undesirable' | 'Acceptable' | 'Desirable';
@@ -830,6 +1043,153 @@ export function pad3(n: number): string {
   return String(n).padStart(3, '0');
 }
 
+export function parseRiskCodeSeq(code?: string | null): number | null {
+  if (!code) return null;
+  const trimmed = code.trim();
+  const match = trimmed.match(/\.(\d+)$/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  if (!Number.isInteger(num) || num < 1 || num > 999999) return null;
+  return num;
+}
+
+export function normalizeUsedSeqs(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: number[] = [];
+  for (const item of raw) {
+    const n = typeof item === 'number' ? item : Number.parseInt(String(item), 10);
+    if (Number.isInteger(n) && n >= 1 && n <= 999999) {
+      valid.push(n);
+    }
+  }
+  valid.sort((a, b) => a - b);
+  return valid;
+}
+
+export function findSmallestAvailableSeq(usedSeqs: Iterable<number>): number {
+  const occupied = new Set<number>();
+  for (const s of usedSeqs) {
+    if (Number.isInteger(s) && s >= 1) {
+      occupied.add(s);
+    }
+  }
+  let candidate = 1;
+  while (occupied.has(candidate)) {
+    candidate++;
+  }
+  return candidate;
+}
+
+export function addSeqToList(usedSeqs: number[], seq: number): number[] {
+  const next = [...usedSeqs];
+  if (Number.isInteger(seq) && seq >= 1 && seq <= 999999) {
+    next.push(seq);
+  }
+  next.sort((a, b) => a - b);
+  return next;
+}
+
+export function removeOneSeqFromList(usedSeqs: number[], seq: number): number[] {
+  const idx = usedSeqs.indexOf(seq);
+  if (idx === -1) return [...usedSeqs];
+  const next = [...usedSeqs];
+  next.splice(idx, 1);
+  next.sort((a, b) => a - b);
+  return next;
+}
+
+export function getMaxSeqOrZero(usedSeqs: number[]): number {
+  if (usedSeqs.length === 0) return 0;
+  let maxVal = 0;
+  for (const s of usedSeqs) {
+    if (Number.isInteger(s) && s > maxVal) maxVal = s;
+  }
+  return maxVal;
+}
+
+const GRADING_LEVEL_RANK: Record<RiskGrading, number> = {
+  LOW: 1,
+  MODERATE: 2,
+  HIGH: 3,
+};
+
+/**
+ * Automatically derives evaluation status from grading comparison (Semester 1 baseline vs evaluated grading):
+ * - Closed: preserved (admin-controlled lock)
+ * - Not scored yet (null): 'Belum Dievaluasi'
+ * - Evaluated grading reaches LOW (1–4): 'Done'
+ * - Evaluated grading INCREASES compared to baseline (LOW->MOD, MOD->HIGH, LOW->HIGH): 'Not Yet'
+ * - Evaluated grading DECREASES without reaching LOW (e.g. HIGH->MOD) or stays non-LOW: 'On Progress'
+ */
+export function deriveEvaluationStatusFromGrading(
+  baselineGrading: RiskGrading | null,
+  evaluatedGrading: RiskGrading | null,
+  currentStatus?: EvaluationStatus
+): EvaluationStatus {
+  if (currentStatus === 'Closed') return 'Closed';
+  if (evaluatedGrading === null) return 'Belum Dievaluasi';
+  if (evaluatedGrading === 'LOW') return 'Done';
+  if (
+    baselineGrading !== null &&
+    GRADING_LEVEL_RANK[evaluatedGrading] > GRADING_LEVEL_RANK[baselineGrading]
+  ) {
+    return 'Not Yet';
+  }
+  return 'On Progress';
+}
+
+/**
+ * Resolves the baseline grading to compare an evaluation against:
+ * - For Semester 2: compares against Semester 1 evaluated residual grading when available,
+ *   otherwise falls back to original Semester 1 initial assessment.
+ *   For New Risk - Semester 2 (no S1 assessment), returns null.
+ * - For Semester 1: compares against initial Inherent Risk grading.
+ */
+export function getBaselineGradingForEvaluation(
+  risk: RiskItem,
+  semester: 'semester1' | 'semester2'
+): RiskGrading | null {
+  if (semester === 'semester2') {
+    if (isNewSemester2Risk(risk)) return null;
+    const s1Residual = getResidualScore(risk.semester1);
+    if (s1Residual !== null) return getRiskGrading(s1Residual);
+    const s1 = resolveEffectiveRiskGrading(risk, 'S1');
+    return s1.isNa ? null : s1.grading;
+  }
+  const inherent = getInherentScore(risk);
+  return inherent !== null ? getRiskGrading(inherent) : null;
+}
+
+export function getMhgCounterId(year: RiskYear, categoryMhgCode: string): string {
+  return `mhg_${year}_${categoryMhgCode.trim().toUpperCase()}`;
+}
+
+export function getUnitCounterId(
+  year: RiskYear,
+  unitCode: string,
+  categoryCode: string
+): string {
+  return `unit_${year}_${unitCode.trim().toUpperCase()}_${categoryCode.trim().toUpperCase()}`;
+}
+
+export function doesRiskBelongToUnit(
+  risk: Pick<RiskItem, 'ownerPrimary' | 'ownerUnitId' | 'riskCodeUnit'>,
+  unit: Pick<HospitalUnit, 'id' | 'name' | 'code'>
+): boolean {
+  if (risk.ownerUnitId && risk.ownerUnitId === unit.id) return true;
+  if (isSameUnitName(risk.ownerPrimary, unit.name)) return true;
+  const codePrefix = `${unit.code.trim().toUpperCase()}.KN.`;
+  return Boolean(risk.riskCodeUnit && risk.riskCodeUnit.trim().toUpperCase().startsWith(codePrefix));
+}
+
+export function doesRiskMatchUnitAndCategory(
+  risk: Pick<RiskItem, 'ownerPrimary' | 'ownerUnitId' | 'riskCodeUnit' | 'category'>,
+  unit: Pick<HospitalUnit, 'id' | 'name' | 'code'>,
+  categoryName: RiskCategoryName
+): boolean {
+  return doesRiskBelongToUnit(risk, unit) && risk.category === categoryName;
+}
+
 export function generateNextRiskCodes(
   existingRisks: RiskItem[],
   year: RiskYear,
@@ -842,31 +1202,30 @@ export function generateNextRiskCodes(
 
   const yearRisks = existingRisks.filter((r) => r.year === year);
 
-  const mhgPrefix = `MHG/KN.${cat.mhgCode}.`;
-  let maxMhgSeq = 0;
+  // Global hospital-wide MHG sequence per year AND independent per 8 risk categories (each starts at 001)
+  const mhgUsedSeqs: number[] = [];
   for (const r of yearRisks) {
-    if (r.riskCodeMhg.startsWith(mhgPrefix)) {
-      const seqPart = Number.parseInt(r.riskCodeMhg.slice(mhgPrefix.length), 10);
-      if (!Number.isNaN(seqPart) && seqPart > maxMhgSeq) {
-        maxMhgSeq = seqPart;
-      }
+    if (r.category === categoryName) {
+      const seq = parseRiskCodeSeq(r.riskCodeMhg);
+      if (seq !== null) mhgUsedSeqs.push(seq);
     }
   }
 
-  const unitPrefix = `${unit.code}.KN.${cat.unitCode}.`;
-  let maxUnitSeq = 0;
+  // Independent per-unit AND per-category sequence (each unit + each of 8 categories starts at 001)
+  const unitUsedSeqs: number[] = [];
   for (const r of yearRisks) {
-    if (r.riskCodeUnit.startsWith(unitPrefix)) {
-      const seqPart = Number.parseInt(r.riskCodeUnit.slice(unitPrefix.length), 10);
-      if (!Number.isNaN(seqPart) && seqPart > maxUnitSeq) {
-        maxUnitSeq = seqPart;
-      }
+    if (doesRiskMatchUnitAndCategory(r, unit, categoryName)) {
+      const seq = parseRiskCodeSeq(r.riskCodeUnit);
+      if (seq !== null) unitUsedSeqs.push(seq);
     }
   }
+
+  const nextMhgSeq = findSmallestAvailableSeq(mhgUsedSeqs);
+  const nextUnitSeq = findSmallestAvailableSeq(unitUsedSeqs);
 
   return {
-    riskCodeMhg: `${mhgPrefix}${pad3(maxMhgSeq + 1)}`,
-    riskCodeUnit: `${unitPrefix}${pad3(maxUnitSeq + 1)}`,
+    riskCodeMhg: `MHG/KN.${cat.mhgCode}.${pad3(nextMhgSeq)}`,
+    riskCodeUnit: `${unit.code}.KN.${cat.unitCode}.${pad3(nextUnitSeq)}`,
   };
 }
 
@@ -880,6 +1239,7 @@ export interface JobRoleOption {
 }
 
 export const JOB_ROLE_OPTIONS: JobRoleOption[] = [
+  { value: 'Direktur', label: 'Direktur', shortPrefix: 'Direktur' },
   { value: 'Kepala Divisi', label: 'Kepala Divisi', shortPrefix: 'Kadiv' },
   { value: 'Kepala Departemen', label: 'Kepala Departemen', shortPrefix: 'Kadep' },
   { value: 'Kepala Unit', label: 'Kepala Unit', shortPrefix: 'Kanit' },

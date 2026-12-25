@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileDown } from 'lucide-react';
+import { FileDown, Plus } from 'lucide-react';
 import { AuthUser, NavigationPage, RiskYear } from '../../types/risk';
 
 export type DayPhase = 'pagi' | 'siang' | 'sore' | 'malam';
@@ -18,6 +18,7 @@ interface DashboardHeroBannerProps {
   onAddRisk: () => void;
   onExportPdf: () => void;
   onExportExcel: () => void;
+  isReadOnly?: boolean;
 }
 
 function getWibHour(date: Date): number {
@@ -300,6 +301,7 @@ export const DashboardHeroBanner: React.FC<DashboardHeroBannerProps> = ({
   onNavigate,
   onAddRisk,
   onExportPdf,
+  isReadOnly = false,
 }) => {
   const [activePhase, setActivePhase] = useState<DayPhase>(() =>
     resolveDayPhase(getWibHour(new Date()))
@@ -457,8 +459,8 @@ export const DashboardHeroBanner: React.FC<DashboardHeroBannerProps> = ({
           </p>
         </div>
 
-        {/* Bottom Row: Compact White Elevated Pill Buttons (Single Row, Right-Aligned) */}
-        <div className="pt-0.5 flex flex-wrap lg:flex-nowrap items-center justify-start lg:justify-end gap-2 no-print">
+        {/* Bottom Row: Compact White Elevated Pill Buttons */}
+        <div className="pt-0.5 flex flex-wrap xl:flex-nowrap items-center justify-start xl:justify-end gap-2 no-print">
           <button
             type="button"
             onClick={() => onNavigate('assessment-all')}
@@ -486,18 +488,21 @@ export const DashboardHeroBanner: React.FC<DashboardHeroBannerProps> = ({
             <strong className="font-extrabold text-[#004B87] tabular-nums">{priorityCount}</strong>
           </button>
 
-          <button
-            type="button"
-            onClick={onAddRisk}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-[#00529B] shadow-[0_4px_14px_rgba(6,28,70,0.2)] hover:shadow-[0_6px_18px_rgba(6,28,70,0.28)] hover:-translate-y-0.5 transition-all whitespace-nowrap"
-          >
-            <span>+ Tambah Risiko</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={onAddRisk}
+              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-red-600 via-orange-600 to-orange-500 hover:from-red-700 hover:via-orange-700 hover:to-orange-600 px-6 py-3 text-sm font-extrabold tracking-wide text-white border border-white/25 shadow-[0_8px_22px_rgba(220,38,38,0.34)] hover:shadow-[0_12px_26px_rgba(234,88,12,0.44)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 whitespace-nowrap"
+            >
+              <Plus className="h-4.5 w-4.5 stroke-[2.8] text-white" />
+              <span>Tambah Risiko</span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={onExportPdf}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-800 shadow-[0_4px_14px_rgba(6,28,70,0.22)] hover:shadow-[0_6px_18px_rgba(6,28,70,0.3)] hover:text-[#004B87] hover:-translate-y-0.5 transition-all whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-[0_4px_14px_rgba(6,28,70,0.22)] hover:shadow-[0_6px_18px_rgba(6,28,70,0.3)] hover:text-[#004B87] hover:-translate-y-0.5 transition-all whitespace-nowrap"
           >
             <FileDown className="h-3.5 w-3.5 text-[#00529B]" />
             <span>Download Laporan</span>

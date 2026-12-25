@@ -27,11 +27,14 @@ import {
   AuthUser,
   DatabaseSyncConfig,
   HospitalUnit,
+  RiskAuditLogRecord,
   RiskItem,
   UserAccountRecord,
+  isNewSemester2Risk,
 } from '../../types/risk';
 import {
   DATABASE_SHEETS_SCHEMA,
+  DRIVE_ARCHIVE_SUBFOLDERS,
   buildSyncPayload,
   copyTextReliable,
   downloadTextFile,
@@ -49,6 +52,7 @@ interface DatabaseSyncViewProps {
   risks: RiskItem[];
   units: HospitalUnit[];
   accounts: UserAccountRecord[];
+  auditLogs?: RiskAuditLogRecord[];
   syncConfig: DatabaseSyncConfig;
   onOpenAdminModal: () => void;
   onToast: (msg: string) => void;
@@ -86,6 +90,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   risks,
   units,
   accounts,
+  auditLogs = [],
   syncConfig,
   onOpenAdminModal,
   onToast,
@@ -242,7 +247,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
     }
 
     setSyncingNow(true);
-    const payload = buildSyncPayload(risks, units, accounts, draftConfig, user.name);
+    const payload = buildSyncPayload(risks, units, accounts, draftConfig, user.name, auditLogs);
     try {
       // Use text/plain to avoid CORS preflight rejection by Google Apps Script Web Apps
       const resp = await fetch(trimmedUrl, {
@@ -280,9 +285,9 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
       pushLog(
         'SYNC_PUSH',
         true,
-        `Sinkronisasi berhasil: ${risks.length} risiko, ${units.length} unit, ${accounts.length} akun terkirim ke 5 sheet.`
+        `Sinkronisasi berhasil: ${risks.length} risiko, ${units.length} unit, ${accounts.length} akun, ${auditLogs.length} audit log terkirim ke 10 sheet & 6 folder Drive.`
       );
-      onToast(`Sinkronisasi ke Google Sheets berhasil (${risks.length} risiko terkirim)!`);
+      onToast(`Sinkronisasi ke Google Sheets & Drive berhasil (${risks.length} risiko, 10 sheet)!`);
     } catch (err) {
       const msg =
         err instanceof TypeError
@@ -378,19 +383,33 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   };
 
   const handleExportSnapshotJson = () => {
-    const snapshot = buildSyncPayload(risks, units, accounts, draftConfig, user.name);
+    const snapshot = buildSyncPayload(risks, units, accounts, draftConfig, user.name, auditLogs);
     const dateStamp = new Date().toISOString().slice(0, 10);
     downloadTextFile(
       `Snapshot_Risk_Register_MHKN_${dateStamp}.json`,
       JSON.stringify(snapshot, null, 2),
       'application/json;charset=utf-8'
     );
-    onToast(`Snapshot JSON berhasil diunduh (${risks.length} risiko, ${units.length} unit).`);
+    onToast(
+      `Snapshot JSON berhasil diunduh (${risks.length} risiko, ${units.length} unit, ${auditLogs.length} audit log).`
+    );
   };
 
+  const uniqueRiskCount = useMemo(() => new Set(risks.map((r) => r.id)).size, [risks]);
+  const priorityRiskCount = useMemo(() => risks.filter((r) => r.isPriority).length, [risks]);
+  const evaluationRowCount = useMemo(
+    () => risks.reduce((sum, r) => sum + (isNewSemester2Risk(r) ? 1 : 2), 0),
+    [risks]
+  );
+
   const schemaRowCounts: Record<string, number> = {
-    Risks_Master: risks.length,
+    Risks_Master: uniqueRiskCount,
+    Risk_Per_Unit: uniqueRiskCount,
+    Risk_Priority: priorityRiskCount,
     Rekap_Kategori: 8,
+    Consolidated_Unit: units.length,
+    Evaluasi_Semester: evaluationRowCount,
+    Laporan_Riwayat_Audit: auditLogs.length,
     Master_Unit_MHKN: units.length,
     Daftar_Akun: accounts.length,
     Sync_Log: syncConfig.syncHistoryCount + logs.length,
@@ -417,8 +436,9 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
             </h1>
 
             <p className="text-xs sm:text-sm text-white/90 leading-relaxed">
-              Sinkronkan 5 tabel utama (Master Risiko 2026–2027, Rekap 8 Kategori, Master 32+ Unit
-              MHKN, Daftar Akun tanpa sandi, serta Log Sinkronisasi) ke Google Sheets dan Google
+              Sinkronkan 10 sheet terstruktur (Master MHG, Risk Per Unit, Priority, Consolidated
+              Kategori &amp; Unit, Evaluasi Semester 1 &amp; 2, Riwayat Audit, Master Unit, Daftar
+              Akun tanpa sandi, serta Log Sinkronisasi) ke Google Sheets dan 6 folder arsip Google
               Drive tanpa duplikasi data.
             </p>
           </div>
@@ -427,7 +447,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
           <div className="flex flex-col items-start xl:items-end gap-3 shrink-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="rounded-full bg-white/15 border border-white/25 px-3 py-1 font-medium">
-                Tabel Sinkron <strong className="font-bold">5 Sheet</strong>
+                Struktur Sinkron <strong className="font-bold">10 Sheet · 6 Folder Drive</strong>
               </span>
               <span className="rounded-full bg-white/15 border border-white/25 px-3 py-1 font-medium">
                 Status Terakhir{' '}
@@ -476,7 +496,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
         {(
           [
             { id: 'status', label: 'Status & Sinkronisasi Langsung', icon: RefreshCw },
-            { id: 'schema', label: 'Skema Database (5 Sheet)', icon: Table2 },
+            { id: 'schema', label: 'Skema Database (10 Sheet)', icon: Table2 },
             { id: 'code_gs', label: 'Kode Backend (Code.gs)', icon: Code2 },
             { id: 'html_guide', label: 'Panduan Deploy & Index.html', icon: FileCode2 },
           ] as const
@@ -821,26 +841,45 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
         </div>
       )}
 
-      {/* TAB 2: Skema Database (5 Sheet) */}
+      {/* TAB 2: Skema Database (10 Sheet + 6 Folder Drive) */}
       {activeTab === 'schema' && (
         <section className="space-y-4">
-          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Struktur 5 Sheet Resmi Database Risk Register MHKN
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Skema kolom otomatis dibuat oleh <code>Code.gs</code> maupun file Excel Master (<code>.xlsx</code>).
-              </p>
+          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Struktur 10 Sheet Resmi Database &amp; 6 Folder Arsip Google Drive MHKN
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Firestore tetap menjadi database utama real-time. Seluruh 10 sheet dan 6 subfolder
+                  Google Drive otomatis dibentuk oleh <code>Code.gs</code> maupun file Excel Master (
+                  <code>.xlsx</code>) tanpa duplikasi data.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenAdminModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#00A859] hover:bg-[#00914C] px-4 py-2 text-xs font-bold text-white"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download Excel Master (.xlsx)</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onOpenAdminModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#00A859] hover:bg-[#00914C] px-4 py-2 text-xs font-bold text-white"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Download Excel Master (.xlsx)</span>
-            </button>
+
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500">
+                <FolderArchive className="h-3.5 w-3.5 text-[#00529B]" />
+                <span>Subfolder Google Drive:</span>
+              </span>
+              {DRIVE_ARCHIVE_SUBFOLDERS.map((folder) => (
+                <span
+                  key={folder}
+                  className="rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#00529B]"
+                >
+                  /{folder}
+                </span>
+              ))}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -851,13 +890,16 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#00529B] text-[11px] font-bold text-white">
                         {idx + 1}
                       </span>
                       <h3 className="font-mono text-sm font-bold text-[#00529B]">
                         {sheet.sheetName}
                       </h3>
+                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                        /{sheet.driveFolder}
+                      </span>
                     </div>
                     <p className="text-xs text-slate-600 mt-1.5">{sheet.purpose}</p>
                   </div>

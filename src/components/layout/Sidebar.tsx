@@ -90,8 +90,7 @@ const MayapadaMiniMark: React.FC = () => (
     <img
       src={MAYAPADA_LOGO_URL}
       alt="Logo Mayapada Hospital"
-      className="h-7 w-auto max-w-none object-cover object-left"
-      style={{ width: '108px', objectPosition: 'left center' }}
+      className="h-[26px] w-[28px] object-cover object-left select-none"
     />
   </div>
 );

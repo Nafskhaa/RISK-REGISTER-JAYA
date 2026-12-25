@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
   PieChart,
@@ -46,22 +46,27 @@ import {
   RiskGrading,
   RiskItem,
   RiskYear,
-  calculateScore,
+  getInherentScore,
   getMatrixCellLegendLevel,
-  getResidualScore,
   getRiskGrading,
-  isEvaluated,
+  getSemesterRelation,
   isNewSemester2Risk,
   isSameUnitName,
   isVisibleInSemester,
   normalizeDueMonthName,
   resolveActiveEvaluation,
+  resolveEffectiveRiskGrading,
   resolveMatrixCoordinates,
 } from '../../types/risk';
+import {
+  NotificationCategoryKey,
+  RiskNotificationsSummary,
+} from '../../utils/riskNotifications';
 import { stripFormattingForSearch } from '../../utils/richList';
 import { RichListRenderer } from '../ui/RichListRenderer';
 import { GradingBadge } from '../ui/RiskBadges';
 import { DashboardHeroBanner } from './DashboardHeroBanner';
+import { DashboardNotificationSummary } from '../notifications/DashboardNotificationSummary';
 
 interface DashboardViewProps {
   allRisks: RiskItem[];
@@ -69,17 +74,23 @@ interface DashboardViewProps {
   units: HospitalUnit[];
   availableYears?: number[];
   selectedYear: RiskYear;
+  selectedSemester: 'ALL' | 'S1' | 'S2';
   selectedUnit: string;
   user: AuthUser;
+  notifications: RiskNotificationsSummary;
   seedingSample: boolean;
   onSelectYear?: (year: RiskYear) => void;
+  onSelectSemester: (sem: 'ALL' | 'S1' | 'S2') => void;
   onSelectUnit: (unit: string) => void;
   onNavigate: (page: NavigationPage) => void;
+  onOpenNotificationCategory: (category: NotificationCategoryKey) => void;
+  onOpenNotificationSummary: () => void;
   onViewDetail: (risk: RiskItem) => void;
   onAddRisk: () => void;
   onExportExcel: () => void;
   onExportPdf: () => void;
   onSeedInitialData: () => void;
+  isReadOnly?: boolean;
 }
 
 const LEVEL_COLORS = {
@@ -153,7 +164,7 @@ const MATRIX_LEGEND_ITEMS: Array<{ level: MatrixLegendLevel; action: string; swa
   { level: 'Desirable', action: 'No Action', swatch: 'bg-[#22C55E]' },
 ];
 
-const STATUS_OPTIONS: EvaluationStatus[] = ['Done', 'On Progress', 'Belum Dievaluasi', 'Closed'];
+const STATUS_OPTIONS: EvaluationStatus[] = ['Done', 'On Progress', 'Not Yet', 'Belum Dievaluasi', 'Closed'];
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   allRisks,
@@ -161,25 +172,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   units,
   availableYears = DEFAULT_RISK_YEARS,
   selectedYear,
+  selectedSemester,
   selectedUnit,
   user,
+  notifications,
   seedingSample,
   onSelectYear,
+  onSelectSemester,
   onSelectUnit,
   onNavigate,
+  onOpenNotificationCategory,
+  onOpenNotificationSummary,
   onViewDetail,
   onAddRisk,
   onExportExcel,
   onExportPdf,
   onSeedInitialData,
+  isReadOnly = false,
 }) => {
   const [selectedCell, setSelectedCell] = useState<{ s: number; l: number } | null>(null);
-  const [matrixTab, setMatrixTab] = useState<'S1' | 'S2' | 'ALL'>('ALL');
+  const [matrixTab, setMatrixTab] = useState<'S1' | 'S2' | 'ALL'>(selectedSemester);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [levelFilter, setLevelFilter] = useState<'ALL' | RiskGrading>('ALL');
-  const [semesterFilter, setSemesterFilter] = useState<'ALL' | 'S1' | 'S2'>('ALL');
+  const semesterFilter = selectedSemester;
   const [statusFilter, setStatusFilter] = useState<'ALL' | EvaluationStatus>('ALL');
   const [monthFilter, setMonthFilter] = useState<string>('ALL');
+
+  useEffect(() => {
+    setMatrixTab(selectedSemester);
+    setSelectedCell(null);
+  }, [selectedSemester]);
 
   const isAdmin = user.role === 'admin_qr';
   const canSwitchUnit = isAdmin || units.length > 1;
@@ -202,8 +224,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       return false;
     }
     if (ignore !== 'level' && levelFilter !== 'ALL') {
-      const g = getRiskGrading(calculateScore(r.severity, r.likelihood));
-      if (g !== levelFilter) return false;
+      const eff = resolveEffectiveRiskGrading(r, semesterFilter);
+      if (eff.isNa || eff.grading !== levelFilter) return false;
     }
     if (ignore !== 'status' && statusFilter !== 'ALL') {
       const evalView = resolveActiveEvaluation(r, semesterFilter);
@@ -230,7 +252,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const handleSemesterChange = (next: 'ALL' | 'S1' | 'S2') => {
-    setSemesterFilter(next);
+    onSelectSemester(next);
     setMatrixTab(next);
     setSelectedCell(null);
   };
@@ -238,7 +260,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const handleResetFilters = () => {
     setCategoryFilter('ALL');
     setLevelFilter('ALL');
-    setSemesterFilter('ALL');
+    onSelectSemester('ALL');
     setMatrixTab('ALL');
     setStatusFilter('ALL');
     setMonthFilter('ALL');
@@ -250,6 +272,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const kpi = useMemo(() => {
     const total = dashboardRisks.length;
     let sumInherent = 0;
+    let inherentCount = 0;
     let priorityCount = 0;
     let highCount = 0;
     let modCount = 0;
@@ -265,19 +288,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let rpnValidCount = 0;
 
     for (const r of dashboardRisks) {
-      const inherent = calculateScore(r.severity, r.likelihood);
+      const inherent = getInherentScore(r);
       if (r.isPriority) priorityCount++;
 
-      sumInherent += inherent;
-      const g = getRiskGrading(inherent);
-      if (g === 'HIGH') highCount++;
-      else if (g === 'MODERATE') modCount++;
-      else lowCount++;
+      if (inherent !== null) {
+        sumInherent += inherent;
+        inherentCount++;
+      }
+      const eff = resolveEffectiveRiskGrading(r, semesterFilter);
+      if (!eff.isNa) {
+        if (eff.grading === 'HIGH') highCount++;
+        else if (eff.grading === 'MODERATE') modCount++;
+        else lowCount++;
+      }
 
       const evalView = resolveActiveEvaluation(r, semesterFilter);
       if (!evalView.isNa) {
         eligibleEvalCount++;
-        if (evalView.evaluated && evalView.inherentRisk4 !== null) {
+        if (evalView.inherentRisk4 !== null) {
           evaluatedCount++;
           const rg = getRiskGrading(evalView.inherentRisk4);
           if (rg === 'HIGH') resHigh++;
@@ -292,7 +320,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }
     }
 
-    const avgInherent = total > 0 ? (sumInherent / total).toFixed(1) : '0.0';
+    const avgInherent = inherentCount > 0 ? (sumInherent / inherentCount).toFixed(1) : '0.0';
     const evalPct =
       eligibleEvalCount > 0 ? Math.round((evaluatedCount / eligibleEvalCount) * 100) : 0;
     const avgRpn = rpnValidCount > 0 ? Math.round(sumRpn / rpnValidCount) : 0;
@@ -323,10 +351,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let residualCount = 0;
     let inherentFallbackCount = 0;
     let totalPlotted = 0;
+    let unplottedCount = 0;
 
     for (const r of dashboardRisks) {
       const point = resolveMatrixCoordinates(r, matrixTab);
-      if (!point) continue;
+      if (!point) {
+        if (matrixTab === 'ALL' || isVisibleInSemester(r, matrixTab)) {
+          unplottedCount++;
+        }
+        continue;
+      }
       totalPlotted++;
       if (point.source === 'inherent') inherentFallbackCount++;
       else residualCount++;
@@ -335,7 +369,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (list) list.push(r);
       else map.set(key, [r]);
     }
-    return { map, totalPlotted, residualCount, inherentFallbackCount };
+    return { map, totalPlotted, residualCount, inherentFallbackCount, unplottedCount };
   }, [dashboardRisks, matrixTab]);
 
   const selectedCellRisks = useMemo(() => {
@@ -349,9 +383,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let moderate = 0;
     let low = 0;
     for (const r of dashboardRisks) {
-      const g = getRiskGrading(calculateScore(r.severity, r.likelihood));
-      if (g === 'HIGH') high++;
-      else if (g === 'MODERATE') moderate++;
+      const eff = resolveEffectiveRiskGrading(r, semesterFilter);
+      if (eff.isNa) continue;
+      if (eff.grading === 'HIGH') high++;
+      else if (eff.grading === 'MODERATE') moderate++;
       else low++;
     }
     return [
@@ -359,12 +394,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       { name: 'MODERATE (5–11)', count: moderate, fill: LEVEL_COLORS.MODERATE },
       { name: 'LOW (1–4)', count: low, fill: LEVEL_COLORS.LOW },
     ];
-  }, [dashboardRisks]);
+  }, [dashboardRisks, semesterFilter]);
 
   const statusChartData = useMemo(() => {
     const palette: Record<EvaluationStatus, string> = {
       Done: '#16A34A',
       'On Progress': '#F59E0B',
+      'Not Yet': '#E11D48',
       'Belum Dievaluasi': '#94A3B8',
       Closed: '#00529B',
     };
@@ -387,24 +423,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [dashboardRisks]);
 
   const semesterDonuts = useMemo(() => {
-    const buildProfile = (semKey: 'semester1' | 'semester2') => {
+    const buildProfile = (targetPeriod: 'S1' | 'S2') => {
       let high = 0;
       let moderate = 0;
       let low = 0;
       let sum = 0;
       let count = 0;
 
-      for (const r of dashboardRisks) {
-        if (semKey === 'semester1' && isNewSemester2Risk(r)) continue;
-        const res = getResidualScore(r[semKey]);
-        if (res !== null && isEvaluated(r[semKey])) {
-          sum += res;
-          count++;
-          const g = getRiskGrading(res);
-          if (g === 'HIGH') high++;
-          else if (g === 'MODERATE') moderate++;
-          else low++;
+      for (const r of filteredRisks) {
+        if (!isVisibleInSemester(r, targetPeriod)) continue;
+        if (categoryFilter !== 'ALL' && r.category !== categoryFilter) continue;
+        if (monthFilter !== 'ALL' && normalizeDueMonthName(r.dueDateMonth) !== monthFilter) continue;
+        if (statusFilter !== 'ALL') {
+          const ev = resolveActiveEvaluation(r, targetPeriod);
+          if (ev.isNa || ev.status !== statusFilter) continue;
         }
+        const effSem = resolveEffectiveRiskGrading(r, targetPeriod);
+        if (effSem.isNa) continue;
+        if (levelFilter !== 'ALL' && effSem.grading !== levelFilter) continue;
+
+        sum += effSem.score;
+        count++;
+        if (effSem.grading === 'HIGH') high++;
+        else if (effSem.grading === 'MODERATE') moderate++;
+        else low++;
       }
 
       const avg = count > 0 ? (sum / count).toFixed(1) : '0.0';
@@ -420,10 +462,72 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
 
     return {
-      sem1: buildProfile('semester1'),
-      sem2: buildProfile('semester2'),
+      sem1: buildProfile('S1'),
+      sem2: buildProfile('S2'),
     };
-  }, [dashboardRisks]);
+  }, [filteredRisks, categoryFilter, monthFilter, statusFilter, levelFilter]);
+
+  const activeGradingSummary = useMemo(() => {
+    const scoredTotal = kpi.lowCount + kpi.modCount + kpi.highCount;
+    const formatPct = (count: number) => {
+      if (scoredTotal === 0 || count === 0) return '0%';
+      const raw = (count / scoredTotal) * 100;
+      return Number.isInteger(raw) ? `${raw}%` : `${raw.toFixed(1)}%`;
+    };
+    const rawPct = (count: number) => (scoredTotal > 0 ? (count / scoredTotal) * 100 : 0);
+
+    const periodLabel =
+      semesterFilter === 'S1'
+        ? 'Semester 1'
+        : semesterFilter === 'S2'
+        ? 'Semester 2'
+        : 'Semua Periode (S1 & S2)';
+    const unitLabel =
+      selectedUnit === 'ALL'
+        ? user.role === 'admin_qr'
+          ? 'Semua Unit'
+          : user.unitName || 'Unit Saya'
+        : selectedUnit;
+
+    return {
+      scoredTotal,
+      unscoredCount: Math.max(0, kpi.total - scoredTotal),
+      periodLabel,
+      unitLabel,
+      rows: [
+        {
+          key: 'LOW',
+          label: 'LOW',
+          range: '1–4',
+          count: kpi.lowCount,
+          pctLabel: formatPct(kpi.lowCount),
+          widthPct: rawPct(kpi.lowCount),
+          barColor: LEVEL_COLORS.LOW,
+          textColor: 'text-green-700',
+        },
+        {
+          key: 'MODERATE',
+          label: 'MODERATE',
+          range: '5–11',
+          count: kpi.modCount,
+          pctLabel: formatPct(kpi.modCount),
+          widthPct: rawPct(kpi.modCount),
+          barColor: LEVEL_COLORS.MODERATE,
+          textColor: 'text-yellow-700',
+        },
+        {
+          key: 'HIGH',
+          label: 'HIGH',
+          range: '12–25',
+          count: kpi.highCount,
+          pctLabel: formatPct(kpi.highCount),
+          widthPct: rawPct(kpi.highCount),
+          barColor: LEVEL_COLORS.HIGH,
+          textColor: 'text-red-700',
+        },
+      ],
+    };
+  }, [kpi, semesterFilter, selectedUnit, user.role, user.unitName]);
 
   const categoryStackedData = useMemo(() => {
     return RISK_CATEGORIES.map((cat) => {
@@ -435,9 +539,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       for (const r of dashboardRisks) {
         if (r.category !== cat.name) continue;
         if (r.isPriority) priority++;
-        const g = getRiskGrading(calculateScore(r.severity, r.likelihood));
-        if (g === 'HIGH') high++;
-        else if (g === 'MODERATE') moderate++;
+        const eff = resolveEffectiveRiskGrading(r, semesterFilter);
+        if (eff.isNa) continue;
+        if (eff.grading === 'HIGH') high++;
+        else if (eff.grading === 'MODERATE') moderate++;
         else low++;
       }
 
@@ -452,7 +557,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         Priority: priority,
       };
     });
-  }, [dashboardRisks]);
+  }, [dashboardRisks, semesterFilter]);
 
   const yearTrend = useMemo(() => {
     const baseYear = selectedYear <= 2027 ? 2026 : selectedYear - 1;
@@ -462,21 +567,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     const calcYear = (year: RiskYear) => {
       const subset = allRisks.filter(
-        (r) => r.year === year && (selectedUnit === 'ALL' || isSameUnitName(r.ownerPrimary, selectedUnit))
+        (r) =>
+          r.year === year &&
+          (selectedUnit === 'ALL' || isSameUnitName(r.ownerPrimary, selectedUnit)) &&
+          (semesterFilter === 'ALL' || isVisibleInSemester(r, semesterFilter))
       );
       let high = 0;
       let moderate = 0;
       let low = 0;
       let sum = 0;
+      let scoredCount = 0;
       for (const r of subset) {
-        const s = calculateScore(r.severity, r.likelihood);
-        sum += s;
-        const g = getRiskGrading(s);
-        if (g === 'HIGH') high++;
-        else if (g === 'MODERATE') moderate++;
+        const eff = resolveEffectiveRiskGrading(r, semesterFilter);
+        if (eff.isNa) continue;
+        sum += eff.score;
+        scoredCount++;
+        if (eff.grading === 'HIGH') high++;
+        else if (eff.grading === 'MODERATE') moderate++;
         else low++;
       }
-      const avg = subset.length > 0 ? Number((sum / subset.length).toFixed(1)) : 0;
+      const avg = scoredCount > 0 ? Number((sum / scoredCount).toFixed(1)) : 0;
       return { high, moderate, low, avg, total: subset.length };
     };
 
@@ -502,19 +612,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       diffLow: yCompare.low - yBase.low,
       diffAvg: Number((yCompare.avg - yBase.avg).toFixed(1)),
     };
-  }, [allRisks, selectedUnit, selectedYear]);
+  }, [allRisks, selectedUnit, selectedYear, semesterFilter]);
 
   const topRisks = useMemo(() => {
     return [...dashboardRisks]
       .sort((a, b) => {
-        const scoreDiff =
-          calculateScore(b.severity, b.likelihood) -
-          calculateScore(a.severity, a.likelihood);
+        const ea = resolveEffectiveRiskGrading(a, semesterFilter);
+        const eb = resolveEffectiveRiskGrading(b, semesterFilter);
+        const scoreDiff = (eb.isNa ? -1 : eb.score) - (ea.isNa ? -1 : ea.score);
         if (scoreDiff !== 0) return scoreDiff;
         return Number(b.isPriority) - Number(a.isPriority);
       })
       .slice(0, 5);
-  }, [dashboardRisks]);
+  }, [dashboardRisks, semesterFilter]);
 
   const unitDistribution = useMemo(() => {
     const visibleUnits = isAdmin
@@ -593,6 +703,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         onAddRisk={onAddRisk}
         onExportPdf={onExportPdf}
         onExportExcel={onExportExcel}
+        isReadOnly={isReadOnly}
       />
 
       {/* Unified Live Filter Bar (Admin & Unit — drives ALL KPIs, Slicers, Matrix & Charts) */}
@@ -760,48 +871,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {selectedUnit !== 'ALL' ? ` pada unit ${selectedUnit}` : ''}. Tidak ada data dummy yang
             disalin otomatis.
           </span>
-          <button
-            type="button"
-            onClick={onAddRisk}
-            className="shrink-0 rounded-xl bg-mayapada-btn px-3.5 py-1.5 font-semibold text-white"
-          >
-            + Tambah Risiko {selectedYear}
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={onAddRisk}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#004C97] via-[#007B83] to-[#00A859] hover:from-[#003F7D] hover:via-[#006B72] hover:to-[#00944E] px-5 py-2.5 text-xs font-extrabold tracking-wide text-white ring-2 ring-[#00A859]/25 shadow-[0_6px_16px_rgba(0,123,131,0.3)] hover:shadow-[0_10px_22px_rgba(0,168,89,0.4)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200"
+            >
+              <span>+ Tambah Risiko {selectedYear}</span>
+            </button>
+          )}
         </section>
       )}
 
       {/* 4 Vibrant Solid Colored KPI Cards (Driven by active semesterFilter & slicers) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {/* Card 1: Low (1–4) */}
-        <button
-          type="button"
-          onClick={() => onNavigate('assessment-all')}
-          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#16A34A] via-[#0FA958] to-[#00B86B] p-6 text-left text-white shadow-[0_10px_26px_rgba(16,185,129,0.28)] hover:shadow-[0_14px_32px_rgba(16,185,129,0.36)] hover:-translate-y-0.5 transition-all"
-        >
-          <CheckCircle2
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-4 -bottom-4 h-28 w-28 text-white/15 group-hover:scale-105 transition-transform"
-            strokeWidth={1.6}
-          />
-          <div className="relative z-10 flex flex-col justify-between h-full min-h-[126px]">
-            <div>
-              <div className="text-xs font-bold tracking-wide text-white/95">
-                Risiko Low (1–4)
-              </div>
-              <div className="mt-2 text-4xl font-extrabold tracking-tight text-white tabular-nums">
-                {kpi.lowCount}
-              </div>
-            </div>
-            <div className="mt-4 pt-3 border-t border-white/25 flex items-center justify-between gap-2 text-xs font-medium text-white/95">
-              <span className="tabular-nums">
-                Residual ({activePeriodShort}): <strong>{kpi.resLow}</strong>
-              </span>
-              <ArrowRight className="h-4 w-4 shrink-0 group-hover:translate-x-1 transition-transform" />
-            </div>
-          </div>
-        </button>
-
-        {/* Card 2: Total Risiko & Evaluasi */}
+        {/* Card 1: Total Risiko & Evaluasi (leftmost) */}
         <button
           type="button"
           onClick={() => onNavigate('evaluation')}
@@ -830,6 +914,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span className="tabular-nums">
                 Selesai {kpi.evaluatedCount}/{kpi.eligibleEvalCount} · Rata-rata RPN{' '}
                 <strong>{kpi.avgRpn}%</strong>
+              </span>
+              <ArrowRight className="h-4 w-4 shrink-0 group-hover:translate-x-1 transition-transform" />
+            </div>
+          </div>
+        </button>
+
+        {/* Card 2: Low (1–4) */}
+        <button
+          type="button"
+          onClick={() => onNavigate('assessment-all')}
+          className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#16A34A] via-[#0FA958] to-[#00B86B] p-6 text-left text-white shadow-[0_10px_26px_rgba(16,185,129,0.28)] hover:shadow-[0_14px_32px_rgba(16,185,129,0.36)] hover:-translate-y-0.5 transition-all"
+        >
+          <CheckCircle2
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-4 -bottom-4 h-28 w-28 text-white/15 group-hover:scale-105 transition-transform"
+            strokeWidth={1.6}
+          />
+          <div className="relative z-10 flex flex-col justify-between h-full min-h-[126px]">
+            <div>
+              <div className="text-xs font-bold tracking-wide text-white/95">
+                Risiko Low (1–4)
+              </div>
+              <div className="mt-2 text-4xl font-extrabold tracking-tight text-white tabular-nums">
+                {kpi.lowCount}
+              </div>
+            </div>
+            <div className="mt-4 pt-3 border-t border-white/25 flex items-center justify-between gap-2 text-xs font-medium text-white/95">
+              <span className="tabular-nums">
+                Residual ({activePeriodShort}): <strong>{kpi.resLow}</strong>
               </span>
               <ArrowRight className="h-4 w-4 shrink-0 group-hover:translate-x-1 transition-transform" />
             </div>
@@ -900,6 +1013,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </section>
 
+      {/* Permanent Live Notification Summary Section (6 categories synced with year, semester & RBAC) */}
+      <DashboardNotificationSummary
+        summary={notifications}
+        onOpenCategory={onOpenNotificationCategory}
+        onOpenModal={onOpenNotificationSummary}
+      />
+
       {/* 3-Tab 5x5 Risk Matrix Heat Map (S1, S2, Keseluruhan S1 & S2) + Residual Donuts */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-7 rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-4">
@@ -910,7 +1030,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <span>Heat Map — Matriks Risiko 5×5 (Live)</span>
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                {matrixData.totalPlotted} risiko terpetakan ({matrixData.residualCount} skor residual · {matrixData.inherentFallbackCount} skor inherent awal). Klik sel untuk detail.
+                {matrixTab === 'S1' ? (
+                  <>
+                    {matrixData.totalPlotted} risiko Semester 1 terpetakan (penilaian awal Semester 1).
+                    Klik sel untuk detail.
+                  </>
+                ) : matrixTab === 'S2' ? (
+                  <>
+                    {matrixData.totalPlotted} risiko terevaluasi Semester 2
+                    {matrixData.unplottedCount > 0
+                      ? ` · ${matrixData.unplottedCount} belum dievaluasi (tidak dihitung ke grading S2)`
+                      : ''}
+                    . Klik sel untuk detail.
+                  </>
+                ) : (
+                  <>
+                    {matrixData.totalPlotted} risiko terpetakan ({matrixData.residualCount} skor residual ·{' '}
+                    {matrixData.inherentFallbackCount} skor inherent awal
+                    {matrixData.unplottedCount > 0 ? ` · ${matrixData.unplottedCount} belum dinilai` : ''}).
+                    Klik sel untuk detail.
+                  </>
+                )}
               </p>
             </div>
             {selectedCell && (
@@ -936,10 +1076,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => {
-                  setMatrixTab(tab.id);
-                  setSelectedCell(null);
-                }}
+                onClick={() => handleSemesterChange(tab.id)}
                 className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition-all whitespace-nowrap ${
                   matrixTab === tab.id
                     ? 'bg-mayapada-gradient text-white shadow-xs'
@@ -1084,10 +1221,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        {/* Semester 1 vs Semester 2 Residual Donuts */}
-        <div className="xl:col-span-5 rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-col justify-between">
-          <div>
-            <div className="mb-4">
+        {/* Semester 1 vs Semester 2 Residual Donuts + Active Grading Summary */}
+        <div className="xl:col-span-5 rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-col gap-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
               <h2 className="text-sm font-bold text-slate-900">
                 Residual Semester 1 vs Semester 2
               </h2>
@@ -1095,18 +1232,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Perbandingan profil level dan rata-rata skor residual setelah mitigasi
               </p>
             </div>
+            <span className="shrink-0 text-[11px] font-semibold text-[#00529B] tabular-nums">
+              {activePeriodShort}
+            </span>
+          </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {[
-                { title: 'Semester 1', profile: semesterDonuts.sem1 },
-                { title: 'Semester 2', profile: semesterDonuts.sem2 },
-              ].map(({ title, profile }) => (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {[
+              { id: 'S1' as const, title: 'Semester 1', profile: semesterDonuts.sem1 },
+              { id: 'S2' as const, title: 'Semester 2', profile: semesterDonuts.sem2 },
+            ].map(({ id, title, profile }) => {
+              const isHighlighted = semesterFilter === id;
+              return (
                 <div key={title} className="flex flex-col items-center">
-                  <div className="text-xs font-semibold text-[#00529B] mb-1">{title}</div>
-                  <div className="h-[185px] w-full relative">
+                  <div
+                    className={`text-xs font-semibold mb-1 ${
+                      isHighlighted ? 'text-[#009E60]' : 'text-[#00529B]'
+                    }`}
+                  >
+                    {title}
+                  </div>
+                  <div className="h-[168px] w-full relative">
                     {profile.count > 0 ? (
                       <>
-                        <ResponsiveContainer width="100%" height="100%">
+                        <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                           <PieChart>
                             <Pie
                               data={profile.data}
@@ -1114,8 +1263,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               nameKey="name"
                               cx="50%"
                               cy="50%"
-                              innerRadius={52}
-                              outerRadius={76}
+                              innerRadius={48}
+                              outerRadius={70}
                               paddingAngle={2}
                             >
                               {profile.data.map((entry) => (
@@ -1133,46 +1282,125 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </PieChart>
                         </ResponsiveContainer>
                         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                          <span className="text-lg font-bold text-slate-900 tabular-nums">
+                          <span className="text-lg font-bold text-slate-900 tabular-nums leading-tight">
                             {profile.avg}
                           </span>
                           <span className="text-[10px] text-slate-500">Rata-rata</span>
+                          <span className="text-[10px] font-medium text-slate-400 tabular-nums mt-0.5">
+                            {profile.count} risiko
+                          </span>
                         </div>
                       </>
                     ) : (
-                      <div className="h-full flex items-center justify-center text-xs text-slate-400">
-                        Belum dievaluasi
+                      <div className="h-full flex flex-col items-center justify-center">
+                        <div className="h-[118px] w-[118px] rounded-full border-[14px] border-slate-100 flex flex-col items-center justify-center text-center px-2">
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Belum dievaluasi
+                          </span>
+                        </div>
                       </div>
                     )}
                   </div>
-                  <div className="mt-1 flex items-center justify-center gap-3 text-[11px] text-slate-600 tabular-nums">
+                  <div className="mt-1 flex items-center justify-center gap-2.5 text-[11px] text-slate-600 tabular-nums">
                     <span>
-                      H: <strong className="text-red-600">{profile.data[0].value}</strong>
+                      L: <strong className="text-green-600">{profile.data[2].value}</strong>
                     </span>
-                    <span>·</span>
+                    <span className="text-slate-300">·</span>
                     <span>
                       M: <strong className="text-yellow-600">{profile.data[1].value}</strong>
                     </span>
-                    <span>·</span>
+                    <span className="text-slate-300">·</span>
                     <span>
-                      L: <strong className="text-green-600">{profile.data[2].value}</strong>
+                      H: <strong className="text-red-600">{profile.data[0].value}</strong>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Active Filter Grading Summary — eliminates empty whitespace & tracks active filters */}
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex items-baseline justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-800">
+                  Ringkasan Distribusi Grading
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {activeGradingSummary.periodLabel} · {activeGradingSummary.unitLabel}
+                </div>
+              </div>
+              <div className="shrink-0 text-right tabular-nums">
+                <span className="text-base font-extrabold text-slate-900">
+                  {activeGradingSummary.scoredTotal}
+                </span>
+                <span className="text-[11px] font-medium text-slate-500 ml-1">
+                  risiko
+                  {activeGradingSummary.unscoredCount > 0
+                    ? ` / ${kpi.total} total`
+                    : ''}
+                </span>
+              </div>
+            </div>
+
+            {/* Proportional stacked horizontal bar */}
+            <div
+              className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex"
+              role="img"
+              aria-label={`Distribusi grading: Low ${kpi.lowCount}, Moderate ${kpi.modCount}, High ${kpi.highCount}`}
+            >
+              {activeGradingSummary.rows.map((row) =>
+                row.widthPct > 0 ? (
+                  <div
+                    key={row.key}
+                    style={{ width: `${row.widthPct}%`, backgroundColor: row.barColor }}
+                    className="h-full transition-all duration-300"
+                    title={`${row.label} (${row.range}): ${row.count} risiko (${row.pctLabel})`}
+                  />
+                ) : null
+              )}
+            </div>
+
+            {/* Structured LOW / MODERATE / HIGH counts & percentages (serves as clean inline legend) */}
+            <div className="divide-y divide-slate-100">
+              {activeGradingSummary.rows.map((row) => (
+                <div
+                  key={row.key}
+                  className="py-2 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="h-2.5 w-2.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: row.barColor }}
+                    />
+                    <span className="font-semibold text-slate-800">{row.label}</span>
+                    <span className="text-[11px] text-slate-400">({row.range})</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                    <span className={`font-bold ${row.textColor}`}>
+                      {row.count} <span className="font-normal text-slate-500">risiko</span>
+                    </span>
+                    <span className="w-12 text-right font-semibold text-slate-700">
+                      {row.pctLabel}
                     </span>
                   </div>
                 </div>
               ))}
             </div>
-          </div>
 
-          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-600">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-[#DC2626]" /> High (12–25)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-[#EAB308]" /> Moderate (5–11)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-xs bg-[#16A34A]" /> Low (1–4)
-            </span>
+            <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums">
+              <span>
+                Terevaluasi ({activePeriodShort}):{' '}
+                <strong className="text-slate-700">
+                  {kpi.evaluatedCount}/{kpi.eligibleEvalCount}
+                </strong>{' '}
+                ({kpi.evalPct}%)
+              </span>
+              <span>
+                S1: <strong className="text-slate-700">{semesterDonuts.sem1.count}</strong> · S2:{' '}
+                <strong className="text-slate-700">{semesterDonuts.sem2.count}</strong>
+              </span>
+            </div>
           </div>
         </div>
       </section>
@@ -1181,11 +1409,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-3 rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80">
           <div className="mb-3">
-            <h2 className="text-sm font-bold text-slate-900">Distribusi Grading</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Jumlah risiko per level</p>
+            <h2 className="text-sm font-bold text-slate-900">
+              Distribusi Grading ({activePeriodShort})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">Jumlah risiko per level aktif</p>
           </div>
           <div className="h-[220px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart data={gradingChartData} margin={{ top: 6, right: 8, left: -18, bottom: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#334155' }} />
@@ -1210,7 +1440,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">Status tindak lanjut evaluasi</p>
           </div>
           <div className="h-[220px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart data={statusChartData} margin={{ top: 6, right: 8, left: -18, bottom: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#334155' }} />
@@ -1235,7 +1465,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">Sebaran target penyelesaian Januari–Desember</p>
           </div>
           <div className="h-[220px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart data={monthChartData} margin={{ top: 6, right: 8, left: -18, bottom: 16 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                 <XAxis
@@ -1262,15 +1492,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="xl:col-span-7 rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80">
           <div className="mb-4">
             <h2 className="text-sm font-bold text-slate-900">
-              Distribusi 8 Risk Category
+              Distribusi 8 Risk Category ({activePeriodShort})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Jumlah risiko Low, Moderate, dan High di tiap kategori
+              Jumlah risiko Low, Moderate, dan High di tiap kategori pada periode aktif
             </p>
           </div>
 
           <div className="h-[260px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart
                 data={categoryStackedData}
                 layout="vertical"
@@ -1311,13 +1541,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Tren Tingkat Risiko ({yearTrend.baseYear} vs {yearTrend.compareYear})
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Perbandingan inherent risk antar periode{' '}
+                Perbandingan skor aktif ({activePeriodShort}) antar periode{' '}
                 {selectedUnit === 'ALL' ? 'seluruh unit' : `Unit ${selectedUnit}`}
               </p>
             </div>
 
-            <div className="h-[175px]">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-[175px] w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                 <BarChart
                   data={yearTrend.chartData}
                   margin={{ top: 4, right: 12, left: -16, bottom: 0 }}
@@ -1389,7 +1619,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
           </div>
           <div className="h-[270px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <RadarChart cx="50%" cy="50%" outerRadius="68%" data={categoryStackedData}>
                 <PolarGrid stroke="#CBD5E1" />
                 <PolarAngleAxis dataKey="category" tick={{ fontSize: 10, fill: '#334155' }} />
@@ -1427,7 +1657,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Risiko Skor Tertinggi (Top 5)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Risiko dengan skor inherent tertinggi pada filter aktif
+              Risiko dengan skor tertinggi pada periode aktif ({activePeriodShort})
             </p>
           </div>
 
@@ -1438,10 +1668,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="divide-y divide-slate-100">
               {topRisks.map((risk) => {
-                const score = calculateScore(risk.severity, risk.likelihood);
-                const grading = getRiskGrading(score);
+                const eff = resolveEffectiveRiskGrading(risk, semesterFilter);
                 const evalView = resolveActiveEvaluation(risk, semesterFilter);
-                const isNewS2 = isNewSemester2Risk(risk);
+                const relation = getSemesterRelation(risk);
+                const sourceTag =
+                  eff.source === 'residual_s2'
+                    ? 'Residual S2'
+                    : eff.source === 'residual_s1'
+                    ? 'Residual S1'
+                    : 'Inherent';
 
                 return (
                   <div
@@ -1458,9 +1693,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </span>
                         <span className="text-slate-300">·</span>
                         <span className="font-semibold text-slate-700">{risk.ownerPrimary}</span>
-                        {isNewS2 && (
-                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 border border-indigo-200">
-                            Baru Semester 2
+                        {relation === 'new_s2' && (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 border border-emerald-200">
+                            New Risk (S2)
+                          </span>
+                        )}
+                        {relation === 'continuing' && semesterFilter === 'S2' && (
+                          <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold text-blue-700 border border-blue-200">
+                            Carry Forward
                           </span>
                         )}
                       </div>
@@ -1469,7 +1709,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 tabular-nums">
                         <span>
-                          Skor: <strong className="text-slate-800">{score}</strong>
+                          {eff.isNa ? (
+                            <span className="text-slate-400">Belum dinilai pada {activePeriodShort}</span>
+                          ) : (
+                            <>
+                              Skor ({sourceTag}): <strong className="text-slate-800">{eff.score}</strong>
+                            </>
+                          )}
                         </span>
                         {evalView.rpn !== null && (
                           <>
@@ -1483,7 +1729,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
 
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <GradingBadge grading={grading} />
+                      {eff.isNa ? (
+                        <span className="rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-500">
+                          N/A
+                        </span>
+                      ) : (
+                        <GradingBadge grading={eff.grading} />
+                      )}
                       <button
                         type="button"
                         onClick={() => onViewDetail(risk)}

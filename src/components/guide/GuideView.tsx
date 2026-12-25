@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search, Database, Loader2 } from 'lucide-react';
+import { Search } from 'lucide-react';
 import {
   AuthUser,
   HospitalUnit,
@@ -17,8 +17,6 @@ interface GuideViewProps {
   units: HospitalUnit[];
   selectedYear: RiskYear;
   user: AuthUser;
-  seedingSample: boolean;
-  onSeedInitialData: () => void;
 }
 
 const SEVERITY_LABELS = [
@@ -164,8 +162,6 @@ export const GuideView: React.FC<GuideViewProps> = ({
   units,
   selectedYear,
   user,
-  seedingSample,
-  onSeedInitialData,
 }) => {
   const isAdmin = user.role === 'admin_qr';
   const [simUnit, setSimUnit] = useState<string>(
@@ -173,7 +169,6 @@ export const GuideView: React.FC<GuideViewProps> = ({
   );
   const [simCategory, setSimCategory] = useState<RiskCategoryName>('Operational');
   const [unitSearch, setUnitSearch] = useState('');
-  const [confirmSeed, setConfirmSeed] = useState(false);
   const [serverCodes, setServerCodes] = useState<{
     riskCodeMhg: string;
     riskCodeUnit: string;
@@ -181,7 +176,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    previewAtomicRiskCodes(selectedYear, simUnit, simCategory, units)
+    previewAtomicRiskCodes(selectedYear, simUnit, simCategory, units, allRisks)
       .then((codes) => {
         if (!cancelled) setServerCodes(codes);
       })
@@ -191,7 +186,7 @@ export const GuideView: React.FC<GuideViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedYear, simUnit, simCategory, units, allRisks.length]);
+  }, [selectedYear, simUnit, simCategory, units, allRisks]);
 
   const previewCodes = useMemo(
     () =>
@@ -224,58 +219,16 @@ export const GuideView: React.FC<GuideViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-mhkn-page-banner p-5 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">
+          <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
             Panduan &amp; Kamus Kode Risk Register
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-sky-100/95 mt-0.5">
             Aturan penomoran Risk Code atomik, batas Risk Level (1–27), daftar 8 kategori, dan{' '}
             {units.length} unit MHKN.
           </p>
         </div>
-
-        {isAdmin && (
-          <div className="shrink-0">
-            {confirmSeed ? (
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-600 font-medium">Muat data awal 2026–2027?</span>
-                <button
-                  type="button"
-                  disabled={seedingSample}
-                  onClick={() => {
-                    onSeedInitialData();
-                    setConfirmSeed(false);
-                  }}
-                  className="rounded-lg bg-mayapada-btn px-3 py-1.5 font-semibold text-white disabled:opacity-60"
-                >
-                  Ya
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmSeed(false)}
-                  className="rounded-lg bg-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-300"
-                >
-                  Batal
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={seedingSample}
-                onClick={() => setConfirmSeed(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[#00529B] hover:border-[#00529B]/40 hover:bg-white transition-colors disabled:opacity-60"
-              >
-                {seedingSample ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Database className="h-3.5 w-3.5" />
-                )}
-                <span>Muat Data Contoh 2026–2027</span>
-              </button>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Section 1 & 2 */}
@@ -286,8 +239,8 @@ export const GuideView: React.FC<GuideViewProps> = ({
               1. Format Penomoran Dual Risk Code (Firestore Atomic)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Tiap risiko mendapat dua kode atomik yang terkunci permanen dan tidak reset saat data
-              dihapus.
+              Tiap risiko mendapat dua kode otomatis mulai dari 001. Nomor kode yang dihapus akan
+              otomatis dibebaskan dan dapat digunakan kembali.
             </p>
           </div>
 
@@ -300,10 +253,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
                 MHG/KN.[KODE_MHG].[NNN]
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Nomor urut 3 digit berlanjut per kategori untuk seluruh rumah sakit.
+                Penomoran global seluruh rumah sakit 3 digit mulai dari 001, terpisah untuk setiap
+                dari 8 kategori risiko dalam satu tahun.
               </p>
               <div className="text-[11px] font-mono text-slate-500">
-                Contoh: MHG/KN.O.001, MHG/KN.F.001
+                Contoh: MHG/KN.O.001, MHG/KN.CPS.001
               </div>
             </div>
 
@@ -313,10 +267,11 @@ export const GuideView: React.FC<GuideViewProps> = ({
                 [UNIT].KN.[KODE_UNIT].[NNN]
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Nomor urut 3 digit mulai dari 001 untuk tiap kombinasi unit dan kategori.
+                Penomoran independen 3 digit mulai dari 001 per unit kerja dan terpisah untuk setiap
+                dari 8 kategori risiko.
               </p>
               <div className="text-[11px] font-mono text-slate-500">
-                Contoh: IT.KN.FIN.001, LDR.KN.O.001
+                Contoh: IGD.KN.O.001, IGD.KN.CPS.001
               </div>
             </div>
           </div>

@@ -22,11 +22,11 @@ import {
   DatabaseSyncConfig,
   HospitalUnit,
   NavigationPage,
+  RiskAuditLogRecord,
   RiskItem,
   UserAccountRecord,
-  calculateScore,
-  getRiskGrading,
   isEvaluated,
+  resolveEffectiveRiskGrading,
 } from '../../types/risk';
 import {
   copyTextReliable,
@@ -48,6 +48,7 @@ interface AdminDatabaseModalProps {
   risks: RiskItem[];
   units: HospitalUnit[];
   accounts: UserAccountRecord[];
+  auditLogs?: RiskAuditLogRecord[];
   syncConfig: DatabaseSyncConfig;
   onClose: () => void;
   onNavigate: (page: NavigationPage) => void;
@@ -60,6 +61,7 @@ export const AdminDatabaseModal: React.FC<AdminDatabaseModalProps> = ({
   risks,
   units,
   accounts,
+  auditLogs = [],
   syncConfig,
   onClose,
   onNavigate,
@@ -89,7 +91,8 @@ export const AdminDatabaseModal: React.FC<AdminDatabaseModalProps> = ({
     for (const r of risks) {
       if (isEvaluated(r.semester1)) evaluatedS1++;
       else unevaluatedS1++;
-      if (getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'HIGH') highCount++;
+      const eff = resolveEffectiveRiskGrading(r, 'ALL');
+      if (!eff.isNa && eff.grading === 'HIGH') highCount++;
       if (!r.dueDate) missingDueDate++;
     }
 
@@ -103,9 +106,9 @@ export const AdminDatabaseModal: React.FC<AdminDatabaseModalProps> = ({
 
   const handleDownloadMasterExcel = () => {
     try {
-      exportMasterRiskWorkbook(risks, units, accounts);
+      exportMasterRiskWorkbook(risks, units, accounts, auditLogs);
       onToast(
-        `Excel Master (.xlsx) berhasil diunduh (${risks.length} risiko, ${units.length} unit, 5 sheet siap Google Sheets).`
+        `Excel Master (.xlsx) berhasil diunduh (${risks.length} risiko, ${units.length} unit, 10 sheet terstruktur siap Google Sheets).`
       );
     } catch (err) {
       onToast(formatFriendlyError(err));
@@ -254,11 +257,12 @@ export const AdminDatabaseModal: React.FC<AdminDatabaseModalProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed">
-              Unduh <strong>Excel Master (.xlsx)</strong> berisi 5 sheet resmi (
-              <strong>{units.length} Unit MHKN</strong> &amp; <strong>{risks.length} total risiko aktif</strong>)
-              + lembar Panduan &amp; Kode Sync, lalu unggah ke Google Drive →{' '}
+              Unduh <strong>Excel Master (.xlsx)</strong> berisi 10 sheet terstruktur (Master MHG,
+              Per Unit, Priority, Consolidated Kategori &amp; Unit, Evaluasi Semester 1 &amp; 2,
+              Riwayat Audit, <strong>{units.length} Unit MHKN</strong>, Daftar Akun &amp; Panduan)
+              untuk <strong>{risks.length} risiko aktif</strong>, lalu unggah ke Google Drive →{' '}
               <strong>Buka dengan Google Sheets</strong> dan masukkan <strong>Code.gs</strong> &amp;{' '}
-              <strong>Index.html</strong> agar data langsung sinkron lintas perangkat.
+              <strong>Index.html</strong> agar data langsung sinkron ke 6 folder arsip Drive.
             </p>
 
             {/* Primary Green Master Download CTA */}

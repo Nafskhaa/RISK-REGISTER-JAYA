@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Eye, ArrowLeft, FlaskConical, AlertTriangle, Clock, ShieldAlert, LogOut } from 'lucide-react';
 import { auth } from './firebase';
@@ -17,33 +17,44 @@ import {
   PreviewLogRecord,
   PreviewTarget,
   RiskActiveSemesters,
+  RiskAuditLogRecord,
   RiskItem,
   RiskOriginSemester,
   RiskYear,
   SemesterEvaluation,
   UserAccountRecord,
-  calculateScore,
   formatTrialDateId,
   getAccountTrialStatus,
   getAvailableRiskYears,
+  getInherentScore,
+  getResidualScore,
+  getRiskActiveSemesters,
   getRiskGrading,
+  getRiskOriginSemester,
   getTrialDaysRemaining,
+  hasSemester2Evaluation,
   isAccountTrialExpired,
   isEvaluated,
   isNewSemester2Risk,
   isSameUnitName,
+  resolveEffectiveRiskGrading,
+  EvaluationStatus,
+  RiskGrading,
 } from './types/risk';
 import {
   createRiskAtomic,
   deleteRiskRecord,
   ensureDefaultUnitsInitialized,
+  ensureRiskCountersInitializedForYears,
   logoutFirebase,
   recordPreviewLog,
+  recordRiskAuditLog,
   resolveAuthenticatedProfile,
   seedInitialRisksExplicit,
   subscribeAccounts,
   subscribeAllMasterUnits,
   subscribePreviewLogs,
+  subscribeRiskAuditLogs,
   subscribeRisks,
   subscribeSyncConfig,
   subscribeUnits,
@@ -72,6 +83,11 @@ import { RiskDetailModal } from './components/modals/RiskDetailModal';
 import { SmartSearchModal } from './components/modals/SmartSearchModal';
 import { AdminDatabaseModal } from './components/modals/AdminDatabaseModal';
 import { ChangePasswordModal } from './components/auth/ChangePasswordModal';
+import { LoginNotificationModal } from './components/notifications/LoginNotificationModal';
+import {
+  NotificationCategoryKey,
+  computeRiskNotifications,
+} from './utils/riskNotifications';
 
 const SIDEBAR_STORAGE_KEY = 'mhkn_sidebar_collapsed';
 const EXTRA_YEARS_STORAGE_KEY = 'mhkn_extra_years';
@@ -88,6 +104,7 @@ export default function App() {
   const [masterUnits, setMasterUnits] = useState<HospitalUnit[]>(DEFAULT_HOSPITAL_UNITS);
   const [accounts, setAccounts] = useState<UserAccountRecord[]>([]);
   const [previewLogs, setPreviewLogs] = useState<PreviewLogRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<RiskAuditLogRecord[]>([]);
   const [syncConfig, setSyncConfig] = useState<DatabaseSyncConfig>(DEFAULT_SYNC_CONFIG);
   const [loadingRisks, setLoadingRisks] = useState(false);
   const [seedingSample, setSeedingSample] = useState(false);
@@ -111,6 +128,7 @@ export default function App() {
     }
   });
   const [selectedUnit, setSelectedUnit] = useState<string>('ALL');
+  const [selectedSemester, setSelectedSemester] = useState<'ALL' | 'S1' | 'S2'>('ALL');
   const [activePage, setActivePage] = useState<NavigationPage>('dashboard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -120,6 +138,24 @@ export default function App() {
     }
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Notification pop-up & filter preset state
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [notifInitialCategory, setNotifInitialCategory] =
+    useState<NotificationCategoryKey | null>(null);
+  const autoShownNotifUidRef = useRef<string | null>(null);
+  const [tablePreset, setTablePreset] = useState<{
+    nonce: number;
+    period?: 'ALL' | 'S1' | 'S2';
+    level?: 'ALL' | RiskGrading;
+    status?: 'ALL' | EvaluationStatus;
+  } | null>(null);
+  const [evalPreset, setEvalPreset] = useState<{
+    nonce: number;
+    semester?: 'semester1' | 'semester2';
+    status?: 'ALL' | EvaluationStatus;
+    grading?: 'ALL' | RiskGrading;
+  } | null>(null);
 
   // Modals state
   const [formOpen, setFormOpen] = useState(false);
@@ -173,9 +209,13 @@ export default function App() {
         setAuthUser(null);
         setPreviewTarget(null);
         setPreviewSimulationMode(false);
+        setNotifModalOpen(false);
+        setNotifInitialCategory(null);
+        autoShownNotifUidRef.current = null;
         setRisks([]);
         setAccounts([]);
         setPreviewLogs([]);
+        setAuditLogs([]);
         setUnits(DEFAULT_HOSPITAL_UNITS);
         setMasterUnits(DEFAULT_HOSPITAL_UNITS);
         setAuthReady(true);
@@ -240,9 +280,15 @@ export default function App() {
       (liveUnits) => {
         if (liveUnits.length > 0) {
           setUnits(liveUnits);
-        } else if (authUser.role === 'unit' && authUser.unitName) {
+        } else if (authUser.role === 'unit') {
+          const assignedNames = Array.from(
+            new Set([
+              ...(authUser.allowedUnitNames ?? []),
+              ...(authUser.unitName ? [authUser.unitName] : []),
+            ])
+          );
           const fallback = DEFAULT_HOSPITAL_UNITS.filter((u) =>
-            isSameUnitName(u.name, authUser.unitName)
+            assignedNames.some((n) => isSameUnitName(u.name, n))
           );
           setUnits(fallback.length > 0 ? fallback : DEFAULT_HOSPITAL_UNITS);
         } else {
@@ -275,6 +321,14 @@ export default function App() {
       }
     );
 
+    const unsubAuditLogs = subscribeRiskAuditLogs(
+      authUser,
+      (liveAudit) => setAuditLogs(liveAudit),
+      () => {
+        // Audit log subscription failures remain silent so core Risk Register UX is uninterrupted
+      }
+    );
+
     let unsubAccounts: (() => void) | null = null;
     let unsubSyncConfig: (() => void) | null = null;
     let unsubPreviewLogs: (() => void) | null = null;
@@ -298,11 +352,24 @@ export default function App() {
       unsubUnits();
       unsubMasterUnits();
       unsubRisks();
+      unsubAuditLogs();
       if (unsubAccounts) unsubAccounts();
       if (unsubSyncConfig) unsubSyncConfig();
       if (unsubPreviewLogs) unsubPreviewLogs();
     };
   }, [authReady, authUser, showToast]);
+
+  // One-time Admin initialization for reusable global MHG & per-unit sequence registries
+  const countersCheckedRef = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (!authReady || !authUser || authUser.role !== 'admin_qr' || loadingRisks) return;
+    const yearsToCheck = Array.from(new Set([selectedYear, ...risks.map((r) => r.year)])).filter(
+      (y) => !countersCheckedRef.current.has(y)
+    );
+    if (yearsToCheck.length === 0) return;
+    yearsToCheck.forEach((y) => countersCheckedRef.current.add(y));
+    void ensureRiskCountersInitializedForYears(yearsToCheck, risks, units);
+  }, [authReady, authUser, loadingRisks, selectedYear, risks, units]);
 
   const handleLogout = async () => {
     try {
@@ -310,6 +377,9 @@ export default function App() {
       setDetailRiskId(null);
       setFormOpen(false);
       setSmartSearchOpen(false);
+      setNotifModalOpen(false);
+      setNotifInitialCategory(null);
+      autoShownNotifUidRef.current = null;
       showToast('Berhasil keluar. Sesi Anda telah diakhiri dengan aman.');
     } catch (err) {
       showToast(formatFriendlyError(err));
@@ -421,17 +491,76 @@ export default function App() {
     [yearRisks, effectiveUnit]
   );
 
+  const combinedUnits = useMemo(() => {
+    const byId = new Map<string, HospitalUnit>();
+    for (const u of [...DEFAULT_HOSPITAL_UNITS, ...masterUnits, ...units]) {
+      byId.set(u.id, u);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  }, [units, masterUnits]);
+
   const visibleUnitsForUser = useMemo(() => {
     if (isInPreview && previewTarget) {
-      return units.filter((u) => isSameUnitName(u.name, previewTarget.unitName));
+      return combinedUnits.filter((u) => isSameUnitName(u.name, previewTarget.unitName));
     }
     if (authUser?.role === 'unit' && userAssignedUnitNames.length > 0) {
-      return units.filter((u) =>
+      return combinedUnits.filter((u) =>
         userAssignedUnitNames.some((n) => isSameUnitName(n, u.name))
       );
     }
     return units;
-  }, [units, isInPreview, previewTarget, authUser?.role, userAssignedUnitNames]);
+  }, [units, combinedUnits, isInPreview, previewTarget, authUser?.role, userAssignedUnitNames]);
+
+  const notifications = useMemo(
+    () => computeRiskNotifications(filteredRisks, selectedSemester),
+    [filteredRisks, selectedSemester]
+  );
+
+  // Auto-open login notification pop-up once per login session after dashboard finishes loading
+  useEffect(() => {
+    if (!authReady || !authUser || loadingRisks || isInPreview || formOpen) return;
+    if (activePage !== 'dashboard') return;
+    if (unitTrialExpired) return;
+    if (autoShownNotifUidRef.current === authUser.uid) return;
+    autoShownNotifUidRef.current = authUser.uid;
+    setNotifInitialCategory(null);
+    setNotifModalOpen(true);
+  }, [authReady, authUser, loadingRisks, isInPreview, formOpen, activePage, unitTrialExpired]);
+
+  const handleOpenNotificationSummary = useCallback(() => {
+    setNotifInitialCategory(null);
+    setNotifModalOpen(true);
+  }, []);
+
+  const handleOpenNotificationCategory = useCallback(
+    (category: NotificationCategoryKey) => {
+      const nonce = Date.now();
+      if (category === 'high') {
+        setTablePreset({ nonce, period: selectedSemester, level: 'HIGH', status: 'ALL' });
+        setActivePage('assessment-all');
+        return;
+      }
+      if (category === 'unevaluated') {
+        setEvalPreset({
+          nonce,
+          semester: selectedSemester === 'S2' ? 'semester2' : 'semester1',
+          status: 'Belum Dievaluasi',
+          grading: 'ALL',
+        });
+        setActivePage('evaluation');
+        return;
+      }
+      if (category === 'priority') {
+        setTablePreset({ nonce, period: selectedSemester, level: 'ALL', status: 'ALL' });
+        setActivePage('assessment-priority');
+        return;
+      }
+      // overdue, dueSoon, escalated -> open detail list inside Notification Modal
+      setNotifInitialCategory(category);
+      setNotifModalOpen(true);
+    },
+    [selectedSemester]
+  );
 
   const headerMetrics = useMemo(() => {
     let highCount = 0;
@@ -439,7 +568,8 @@ export default function App() {
     let unevaluatedSem1 = 0;
 
     for (const r of filteredRisks) {
-      if (getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'HIGH') {
+      const eff = resolveEffectiveRiskGrading(r, selectedSemester);
+      if (!eff.isNa && eff.grading === 'HIGH') {
         highCount++;
       }
       if (r.isPriority) priorityCount++;
@@ -447,7 +577,7 @@ export default function App() {
     }
 
     return { highCount, priorityCount, unevaluatedSem1 };
-  }, [filteredRisks]);
+  }, [filteredRisks, selectedSemester]);
 
   const sidebarCounts = useMemo(
     () => ({
@@ -557,6 +687,17 @@ export default function App() {
 
     try {
       if (editingId) {
+        if (authUser.role === 'unit') {
+          const targetRisk = risks.find((r) => r.id === editingId);
+          if (
+            !targetRisk ||
+            !userAssignedUnitNames.some((n) => isSameUnitName(n, targetRisk.ownerPrimary))
+          ) {
+            throw new Error(
+              `Akses ditolak: Anda tidak berwenang mengubah risiko di luar unit wewenang Anda (${userAssignedUnitNames.join(', ') || '-'}).`
+            );
+          }
+        }
         await updateRiskDetails(editingId, {
           description: payload.description,
           impactDescription: payload.impactDescription,
@@ -570,9 +711,98 @@ export default function App() {
           isPriority: payload.isPriority,
           activeSemesters: payload.activeSemesters,
         });
+        const existingRisk = risks.find((r) => r.id === editingId);
+        // Keep Semester 1 residual evaluation synced independently (S1-origin risks)
+        if (payload.originSemester !== 'S2' && payload.initialSemester1) {
+          const prev1 = existingRisk?.semester1;
+          const next1 = payload.initialSemester1;
+          const changed1 =
+            !prev1 ||
+            prev1.severity !== next1.severity ||
+            prev1.likelihood !== next1.likelihood ||
+            prev1.status !== next1.status ||
+            (prev1.notes ?? '') !== (next1.notes ?? '');
+          if (changed1) {
+            await updateRiskSemesterEvaluation(editingId, 'semester1', next1);
+          }
+        }
+        // Keep Semester 2 residual evaluation synced for both S2-origin and S1-origin edits
+        if (payload.initialSemester2) {
+          const prev2 = existingRisk?.semester2;
+          const next2 = payload.initialSemester2;
+          const changed2 =
+            !prev2 ||
+            prev2.severity !== next2.severity ||
+            prev2.likelihood !== next2.likelihood ||
+            prev2.status !== next2.status ||
+            (prev2.notes ?? '') !== (next2.notes ?? '');
+          if (changed2) {
+            await updateRiskSemesterEvaluation(editingId, 'semester2', next2);
+          }
+          if (
+            payload.originSemester !== 'S2' &&
+            existingRisk &&
+            getRiskActiveSemesters(existingRisk) === 'S1_ONLY' &&
+            hasSemester2Evaluation({ semester2: next2 })
+          ) {
+            await updateRiskActiveSemesters(editingId, 'BOTH');
+          }
+        }
+        if (existingRisk) {
+          const prevInherent = getInherentScore(existingRisk);
+          const nextInherent =
+            payload.severity !== null && payload.likelihood !== null
+              ? payload.severity * payload.likelihood
+              : null;
+          void recordRiskAuditLog(authUser, {
+            riskId: editingId,
+            year: existingRisk.year,
+            riskCodeMhg: existingRisk.riskCodeMhg,
+            riskCodeUnit: existingRisk.riskCodeUnit,
+            category: existingRisk.category,
+            ownerPrimary: existingRisk.ownerPrimary,
+            action: 'update',
+            semester: payload.originSemester === 'S2' ? 'S2' : 'ALL',
+            summary: `Memperbarui detail risiko (${existingRisk.riskCodeUnit} / ${existingRisk.riskCodeMhg}).`,
+            beforeGrading: prevInherent !== null ? getRiskGrading(prevInherent) : undefined,
+            afterGrading: nextInherent !== null ? getRiskGrading(nextInherent) : undefined,
+          });
+        }
         showToast('Perubahan data risiko berhasil disimpan.');
       } else {
-        const created = await createRiskAtomic(authUser, payload, units);
+        const created = await createRiskAtomic(authUser, payload, combinedUnits);
+        const createdInherent =
+          payload.severity !== null && payload.likelihood !== null
+            ? payload.severity * payload.likelihood
+            : null;
+        const createdSem2Score = payload.initialSemester2
+          ? getResidualScore(payload.initialSemester2)
+          : null;
+        const isS2Origin = payload.originSemester === 'S2';
+        const afterGrading = isS2Origin
+          ? createdSem2Score !== null
+            ? getRiskGrading(createdSem2Score)
+            : undefined
+          : createdInherent !== null
+          ? getRiskGrading(createdInherent)
+          : undefined;
+        void recordRiskAuditLog(authUser, {
+          riskId: created.id,
+          year: payload.year,
+          riskCodeMhg: created.riskCodeMhg,
+          riskCodeUnit: created.riskCodeUnit,
+          category: payload.category,
+          ownerPrimary: payload.ownerPrimary,
+          action: 'create',
+          semester: isS2Origin ? 'S2' : 'S1',
+          summary: isS2Origin
+            ? `Menambahkan risiko baru Semester 2 (${created.riskCodeUnit} / ${created.riskCodeMhg}).`
+            : `Menambahkan risiko baru (${created.riskCodeUnit} / ${created.riskCodeMhg}).`,
+          afterGrading,
+          afterStatus: isS2Origin
+            ? payload.initialSemester2?.status ?? 'Belum Dievaluasi'
+            : payload.initialSemester1?.status ?? 'Belum Dievaluasi',
+        });
         if (payload.year !== selectedYear) {
           setSelectedYear(payload.year);
         }
@@ -601,6 +831,21 @@ export default function App() {
 
     try {
       await toggleRiskPriority(riskId, nextPriority);
+      if (authUser) {
+        void recordRiskAuditLog(authUser, {
+          riskId: current.id,
+          year: current.year,
+          riskCodeMhg: current.riskCodeMhg,
+          riskCodeUnit: current.riskCodeUnit,
+          category: current.category,
+          ownerPrimary: current.ownerPrimary,
+          action: 'priority_toggle',
+          semester: 'ALL',
+          summary: nextPriority
+            ? `Menandai ${current.riskCodeUnit} sebagai Priority Risk.`
+            : `Menghapus ${current.riskCodeUnit} dari daftar Priority Risk.`,
+        });
+      }
       showToast(
         nextPriority
           ? `${current.riskCodeUnit} ditandai sebagai Priority Risk.`
@@ -623,10 +868,25 @@ export default function App() {
     }
     const target = risks.find((r) => r.id === riskId);
     try {
-      await deleteRiskRecord(riskId);
+      await deleteRiskRecord(riskId, combinedUnits);
       if (detailRiskId === riskId) setDetailRiskId(null);
       if (target) {
-        showToast(`Risiko ${target.riskCodeUnit} berhasil dihapus.`);
+        if (authUser) {
+          void recordRiskAuditLog(authUser, {
+            riskId: target.id,
+            year: target.year,
+            riskCodeMhg: target.riskCodeMhg,
+            riskCodeUnit: target.riskCodeUnit,
+            category: target.category,
+            ownerPrimary: target.ownerPrimary,
+            action: 'delete',
+            semester: 'ALL',
+            summary: `Menghapus risiko ${target.riskCodeUnit} (${target.riskCodeMhg}); nomor kode dikembalikan ke antrean pakai ulang.`,
+          });
+        }
+        showToast(
+          `Risiko ${target.riskCodeUnit} berhasil dihapus dan nomor kodenya siap digunakan kembali.`
+        );
       }
     } catch (err) {
       showToast(formatFriendlyError(err));
@@ -647,8 +907,49 @@ export default function App() {
       showToast(readOnlyReason);
       return;
     }
+    const target = risks.find((r) => r.id === riskId);
     try {
       await updateRiskSemesterEvaluation(riskId, semester, nextEval);
+      if (semester === 'semester2') {
+        if (
+          target &&
+          getRiskOriginSemester(target) === 'S1' &&
+          getRiskActiveSemesters(target) === 'S1_ONLY' &&
+          hasSemester2Evaluation({ semester2: nextEval })
+        ) {
+          await updateRiskActiveSemesters(riskId, 'BOTH');
+        }
+      }
+      if (authUser && target) {
+        const prevEval = semester === 'semester1' ? target.semester1 : target.semester2;
+        const prevScore = getResidualScore(prevEval);
+        const nextScore = getResidualScore(nextEval);
+        const fallbackInherent = getInherentScore(target);
+        const beforeGrading =
+          prevScore !== null
+            ? getRiskGrading(prevScore)
+            : fallbackInherent !== null
+            ? getRiskGrading(fallbackInherent)
+            : undefined;
+        const afterGrading = nextScore !== null ? getRiskGrading(nextScore) : 'Belum Dievaluasi';
+        void recordRiskAuditLog(authUser, {
+          riskId: target.id,
+          year: target.year,
+          riskCodeMhg: target.riskCodeMhg,
+          riskCodeUnit: target.riskCodeUnit,
+          category: target.category,
+          ownerPrimary: target.ownerPrimary,
+          action: 'evaluation_update',
+          semester: semester === 'semester1' ? 'S1' : 'S2',
+          summary: `Evaluasi ${semester === 'semester1' ? 'Semester 1' : 'Semester 2'} (${target.riskCodeUnit}): status ${nextEval.status}${
+            nextScore !== null ? `, skor residual ${nextScore} (${afterGrading})` : ''
+          }.`,
+          beforeGrading,
+          afterGrading,
+          beforeStatus: prevEval.status,
+          afterStatus: nextEval.status,
+        });
+      }
     } catch (err) {
       showToast(formatFriendlyError(err));
     }
@@ -667,8 +968,22 @@ export default function App() {
       showToast(readOnlyReason);
       return;
     }
+    const target = risks.find((r) => r.id === riskId);
     try {
       await updateRiskActiveSemesters(riskId, active);
+      if (authUser && target) {
+        void recordRiskAuditLog(authUser, {
+          riskId: target.id,
+          year: target.year,
+          riskCodeMhg: target.riskCodeMhg,
+          riskCodeUnit: target.riskCodeUnit,
+          category: target.category,
+          ownerPrimary: target.ownerPrimary,
+          action: 'semester_continuity',
+          semester: 'ALL',
+          summary: `Memperbarui kontinuitas semester ${target.riskCodeUnit} menjadi ${active}.`,
+        });
+      }
       showToast(
         active === 'BOTH'
           ? 'Risiko dilanjutkan ke Semester 2.'
@@ -830,7 +1145,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div
-        className={`flex min-h-screen flex-col transition-all duration-300 ease-out ${
+        className={`flex min-h-screen min-w-0 overflow-x-clip flex-col transition-all duration-300 ease-out ${
           sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[272px]'
         }`}
       >
@@ -897,16 +1212,15 @@ export default function App() {
           activePage={activePage}
           selectedYear={selectedYear}
           selectedUnit={effectiveUnit}
-          activeRiskCount={filteredRisks.length}
-          highRiskCount={headerMetrics.highCount}
-          priorityRiskCount={headerMetrics.priorityCount}
-          unevaluatedCount={headerMetrics.unevaluatedSem1}
+          notifications={notifications}
           user={effectiveAuthUser ?? authUser}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSmartSearch={() => setSmartSearchOpen(true)}
           onOpenAdminSettings={() => {
             if (!isInPreview) setAdminDbModalOpen(true);
           }}
+          onOpenNotificationCategory={handleOpenNotificationCategory}
+          onOpenNotificationSummary={handleOpenNotificationSummary}
           onNavigate={handleSelectPage}
           onExportExcel={handleExportExcel}
           onExportPdf={() => void handleExportPdf()}
@@ -951,10 +1265,13 @@ export default function App() {
                   units={visibleUnitsForUser}
                   availableYears={availableYears}
                   selectedYear={selectedYear}
+                  selectedSemester={selectedSemester}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
+                  notifications={notifications}
                   seedingSample={seedingSample}
                   onSelectYear={setSelectedYear}
+                  onSelectSemester={setSelectedSemester}
                   onSelectUnit={(unit) => {
                     if (authUser.role === 'admin_qr' && !isInPreview) {
                       setSelectedUnit(unit);
@@ -963,27 +1280,38 @@ export default function App() {
                     }
                   }}
                   onNavigate={handleSelectPage}
+                  onOpenNotificationCategory={handleOpenNotificationCategory}
+                  onOpenNotificationSummary={handleOpenNotificationSummary}
                   onViewDetail={(r) => setDetailRiskId(r.id)}
                   onAddRisk={() => openAddModal(false)}
                   onExportExcel={handleExportExcel}
                   onExportPdf={() => void handleExportPdf()}
                   onSeedInitialData={() => void handleSeedInitialData()}
+                  isReadOnly={isReadOnlyMode}
                 />
               )}
 
               {activePage === 'consolidated' && (
                 <ConsolidatedView
                   yearRisks={yearRisks}
-                  units={isInPreview && previewTarget ? units.filter((u) => u.name === previewTarget.unitName) : units}
+                  units={visibleUnitsForUser}
                   selectedYear={selectedYear}
+                  selectedSemester={selectedSemester}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
+                  onSelectSemester={setSelectedSemester}
+                  onSelectUnit={(unit) => {
+                    if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
+                      setSelectedUnit(unit);
+                    }
+                  }}
                   onSelectUnitAndOpenTable={(unitName) => {
-                    if (authUser.role === 'admin_qr' && !isInPreview) {
+                    if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unitName);
                     }
                     setActivePage('assessment-all');
                   }}
+                  onViewDetail={(r) => setDetailRiskId(r.id)}
                 />
               )}
 
@@ -991,13 +1319,14 @@ export default function App() {
                 <RiskTableView
                   mode="all"
                   yearRisks={yearRisks}
-                  units={isInPreview && previewTarget ? units.filter((u) => u.name === previewTarget.unitName) : units}
+                  units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
                   isReadOnly={isReadOnlyMode}
+                  filterPreset={tablePreset}
                   onSelectUnit={(unit) => {
-                    if (authUser.role === 'admin_qr' && !isInPreview) {
+                    if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unit);
                     }
                   }}
@@ -1014,13 +1343,14 @@ export default function App() {
                 <RiskTableView
                   mode="priority"
                   yearRisks={yearRisks}
-                  units={isInPreview && previewTarget ? units.filter((u) => u.name === previewTarget.unitName) : units}
+                  units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
                   isReadOnly={isReadOnlyMode}
+                  filterPreset={tablePreset}
                   onSelectUnit={(unit) => {
-                    if (authUser.role === 'admin_qr' && !isInPreview) {
+                    if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unit);
                     }
                   }}
@@ -1036,13 +1366,14 @@ export default function App() {
               {activePage === 'evaluation' && (
                 <EvaluationView
                   yearRisks={yearRisks}
-                  units={isInPreview && previewTarget ? units.filter((u) => u.name === previewTarget.unitName) : units}
+                  units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
                   isReadOnly={isReadOnlyMode}
+                  evalPreset={evalPreset}
                   onSelectUnit={(unit) => {
-                    if (authUser.role === 'admin_qr' && !isInPreview) {
+                    if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unit);
                     }
                   }}
@@ -1094,6 +1425,7 @@ export default function App() {
                   risks={risks}
                   units={units}
                   accounts={accounts}
+                  auditLogs={auditLogs}
                   syncConfig={syncConfig}
                   onOpenAdminModal={() => setAdminDbModalOpen(true)}
                   onToast={showToast}
@@ -1103,11 +1435,9 @@ export default function App() {
               {activePage === 'guide' && (
                 <GuideView
                   allRisks={scopedAllRisks}
-                  units={isInPreview && previewTarget ? units.filter((u) => u.name === previewTarget.unitName) : units}
+                  units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   user={effectiveAuthUser ?? authUser}
-                  seedingSample={seedingSample}
-                  onSeedInitialData={() => void handleSeedInitialData()}
                 />
               )}
             </>
@@ -1122,6 +1452,7 @@ export default function App() {
         allRisks={scopedAllRisks}
         units={units}
         allMasterUnits={masterUnits}
+        accounts={accounts}
         availableYears={availableYears}
         defaultYear={selectedYear}
         defaultUnit={effectiveUnit}
@@ -1161,12 +1492,29 @@ export default function App() {
           risks={risks}
           units={units}
           accounts={accounts}
+          auditLogs={auditLogs}
           syncConfig={syncConfig}
           onClose={() => setAdminDbModalOpen(false)}
           onNavigate={handleSelectPage}
           onToast={showToast}
         />
       )}
+
+      <LoginNotificationModal
+        open={notifModalOpen}
+        summary={notifications}
+        selectedYear={selectedYear}
+        selectedUnitLabel={
+          effectiveUnit === 'ALL' ? 'Semua Unit Wewenang' : `Unit ${effectiveUnit}`
+        }
+        initialCategory={notifInitialCategory}
+        onClose={() => {
+          setNotifModalOpen(false);
+          setNotifInitialCategory(null);
+        }}
+        onNavigateCategory={handleOpenNotificationCategory}
+        onViewRiskDetail={(risk) => setDetailRiskId(risk.id)}
+      />
 
       {!isInPreview && (
         <ChangePasswordModal

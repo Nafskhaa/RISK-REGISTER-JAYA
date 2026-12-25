@@ -53,6 +53,13 @@ export const StatusLabel: React.FC<{ status: EvaluationStatus }> = ({ status }) 
       </span>
     );
   }
+  if (status === 'Not Yet') {
+    return (
+      <span className="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-xs font-semibold text-rose-800 border border-rose-300 whitespace-nowrap">
+        Not Yet
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 border border-slate-200 whitespace-nowrap">
       Belum Dievaluasi

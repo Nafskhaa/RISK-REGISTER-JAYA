@@ -18,7 +18,6 @@ import {
   loginWithGooglePopup,
   requestPasswordReset,
 } from '../../services/firestoreService';
-import { DEFAULT_TRIAL_EMAIL_DOMAIN, resolveLoginEmailFromIdentifier } from '../../types/risk';
 import { formatFriendlyError } from '../../utils/firestoreErrors';
 
 const MAYAPADA_LOGO_URL = '/assets/aistudio/LOGO_684a4f40_684a4f40.png';
@@ -109,33 +108,33 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-mhkn-ambient flex items-center justify-center p-4 sm:p-6 lg:p-10">
-      <div className="w-full max-w-[1060px] grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-        {/* Left Hero Information Card (SiKENDI Style) */}
-        <section className="lg:col-span-6 rounded-3xl bg-white/75 backdrop-blur-md border border-white/90 shadow-lg shadow-[#00529B]/5 p-7 sm:p-9 flex flex-col justify-between gap-7">
-          <div className="space-y-5">
+    <div className="h-[100dvh] w-full overflow-y-auto bg-mhkn-ambient flex flex-col px-3 py-2.5 sm:px-5 sm:py-4 lg:px-6 lg:py-4">
+      <div className="w-full max-w-[1040px] mx-auto my-auto grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-5 items-stretch">
+        {/* Left Hero Information Card (Desktop — SiKENDI Style, compact proportions) */}
+        <section className="hidden lg:flex lg:col-span-6 rounded-3xl bg-white/80 backdrop-blur-md border border-white/90 shadow-lg shadow-[#00529B]/5 p-5 xl:p-7 flex-col justify-between gap-4">
+          <div className="space-y-3.5">
             {/* Official Mayapada Hospital Logo Card */}
-            <div className="inline-flex items-center rounded-2xl bg-white px-5 py-3 shadow-md shadow-slate-900/5 border border-slate-100">
+            <div className="inline-flex items-center rounded-2xl bg-white px-4 py-2 shadow-md shadow-slate-900/5 border border-slate-100">
               <img
                 src={MAYAPADA_LOGO_URL}
                 alt="Mayapada Hospital Kuningan"
-                className="h-9 sm:h-10 w-auto object-contain"
+                className="h-8 xl:h-9 w-auto object-contain"
               />
             </div>
 
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 border border-sky-200/80 px-3.5 py-1 text-xs font-semibold text-[#00529B]">
-              <Sparkles className="h-3.5 w-3.5 text-[#009E60]" />
+            <div className="inline-flex items-center gap-1.5 rounded-full bg-sky-50 border border-sky-200/80 px-3 py-1 text-[11px] font-semibold text-[#00529B]">
+              <Sparkles className="h-3.5 w-3.5 text-[#009E60] shrink-0" />
               <span>Risk Register — Mayapada Hospital Kuningan (MHKN)</span>
             </div>
 
-            <div className="space-y-3">
-              <h1 className="text-3xl sm:text-[34px] font-extrabold tracking-tight leading-[1.18] text-slate-900">
+            <div className="space-y-2">
+              <h1 className="text-2xl xl:text-[30px] font-extrabold tracking-tight leading-[1.16] text-slate-900">
                 Risk Register{' '}
                 <span className="text-mayapada-gradient">
                   — Sistem Manajemen Risiko Terintegrasi
                 </span>
               </h1>
-              <p className="text-sm text-slate-600 leading-relaxed">
+              <p className="text-xs xl:text-[13px] text-slate-600 leading-relaxed">
                 Platform resmi Departemen Quality &amp; Risk (QR) Mayapada Hospital Kuningan
                 untuk pencatatan risiko, penilaian Inherent &amp; Residual, evaluasi semester,
                 serta pelaporan terstandar periode 2026–2027.
@@ -143,24 +142,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div className="rounded-2xl bg-white/90 border border-slate-200/70 p-4 shadow-xs space-y-1.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="rounded-2xl bg-white/90 border border-slate-200/70 p-3.5 shadow-xs space-y-1">
               <div className="flex items-center gap-2 text-xs font-bold text-[#00529B]">
-                <span className="h-2 w-2 rounded-full bg-[#00529B]" />
+                <span className="h-2 w-2 rounded-full bg-[#00529B] shrink-0" />
                 <span>Isolasi Akses Per Unit</span>
               </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
+              <p className="text-[11px] text-slate-600 leading-relaxed">
                 Setiap akun unit hanya mengakses data risikonya sendiri, sementara Admin QR
                 memantau seluruh unit secara terpusat.
               </p>
             </div>
 
-            <div className="rounded-2xl bg-white/90 border border-slate-200/70 p-4 shadow-xs space-y-1.5">
+            <div className="rounded-2xl bg-white/90 border border-slate-200/70 p-3.5 shadow-xs space-y-1">
               <div className="flex items-center gap-2 text-xs font-bold text-[#009E5B]">
-                <span className="h-2 w-2 rounded-full bg-[#009E5B]" />
+                <span className="h-2 w-2 rounded-full bg-[#009E5B] shrink-0" />
                 <span>Database Cloud &amp; Kode Otomatis</span>
               </div>
-              <p className="text-xs text-slate-600 leading-relaxed">
+              <p className="text-[11px] text-slate-600 leading-relaxed">
                 Tersimpan aman di Firebase Cloud dengan penomoran MHG &amp; Unit atomik,
                 matriks risiko, serta ekspor PDF &amp; Excel.
               </p>
@@ -168,65 +167,78 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </section>
 
-        {/* Right Login Form Card */}
-        <section className="lg:col-span-6 rounded-3xl bg-white border border-slate-200/80 shadow-xl shadow-[#00529B]/8 p-7 sm:p-9 flex flex-col justify-center">
-          <div className="space-y-1.5 mb-5">
-            <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+        {/* Right Login Form Card (Compact single-screen fit on Mobile, Tablet & Desktop) */}
+        <section className="lg:col-span-6 w-full max-w-[480px] lg:max-w-none mx-auto rounded-3xl bg-white border border-slate-200/80 shadow-xl shadow-[#00529B]/8 p-4 sm:p-6 xl:p-7 flex flex-col justify-center">
+          {/* Compact Mobile & Tablet Brand Header */}
+          <div className="flex lg:hidden items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
+            <img
+              src={MAYAPADA_LOGO_URL}
+              alt="Mayapada Hospital Kuningan"
+              className="h-7 sm:h-8 w-auto object-contain"
+            />
+            <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200/80 px-2.5 py-0.5 text-[10px] font-bold text-[#00529B] whitespace-nowrap">
+              <Sparkles className="h-3 w-3 text-[#009E60]" />
+              <span>Risk Register MHKN</span>
+            </span>
+          </div>
+
+          <div className="space-y-1 mb-3.5">
+            <h2 className="text-lg sm:text-xl xl:text-2xl font-extrabold text-slate-900 tracking-tight">
               Masuk ke Risk Register
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500">
+            <p className="text-[11px] sm:text-xs text-slate-500 leading-snug">
               Masuk menggunakan akun Firebase resmi MHKN. Hak akses diarahkan otomatis sesuai peran.
             </p>
           </div>
 
           {qrAdminAccess && (
-            <div className="mb-4 flex items-start gap-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs text-emerald-900">
+            <div className="mb-3 flex items-start gap-2 rounded-2xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-900">
               <QrCode className="h-4 w-4 shrink-0 mt-0.5 text-[#009E60]" />
               <div>
                 <div className="font-bold">Jalur QR Code ADMIN Terdeteksi</div>
-                <p className="text-[11px] text-emerald-800/90 mt-0.5">
+                <p className="text-[10.5px] text-emerald-800/90 mt-0.5 leading-snug">
                   Lanjutkan autentikasi menggunakan akun Firebase Admin QR terverifikasi (Google
-                  Sign-In atau Email/Password Admin) untuk memperoleh akses penuh ke seluruh 32 unit.
+                  Sign-In atau Email/Password Admin) untuk akses penuh ke seluruh 32 unit.
                 </p>
               </div>
             </div>
           )}
 
           {/* Role Context Tabs */}
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100/90 mb-4">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100/90 mb-3">
             <button
               type="button"
               onClick={() => setSelectedRoleTab('admin_qr')}
-              className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs font-semibold transition-all ${
                 selectedRoleTab === 'admin_qr'
                   ? 'bg-mayapada-gradient text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <ShieldCheck className="h-4 w-4" />
+              <ShieldCheck className="h-3.5 w-3.5" />
               <span>ADMIN (QR)</span>
             </button>
             <button
               type="button"
               onClick={() => setSelectedRoleTab('unit')}
-              className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs font-semibold transition-all ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2 px-3 text-xs font-semibold transition-all ${
                 selectedRoleTab === 'unit'
                   ? 'bg-mayapada-gradient text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Building2 className="h-4 w-4" />
-              <span>UNIT (Trial)</span>
+              <Building2 className="h-3.5 w-3.5" />
+              <span>UNIT</span>
             </button>
           </div>
 
-          <div className="rounded-2xl bg-sky-50/75 border border-sky-200/70 px-4 py-3 mb-5">
-            <div className="text-xs font-bold text-[#00529B]">
+          <div className="rounded-2xl bg-sky-50/75 border border-sky-200/70 px-3.5 py-2 mb-3.5">
+            <div className="text-[11px] sm:text-xs font-bold text-[#00529B]">
               {selectedRoleTab === 'admin_qr'
                 ? 'Peran Terpilih: ADMIN (All Access 32 Unit)'
                 : 'Peran Terpilih: UNIT (Akses Terisolasi Per Unit)'}
             </div>
-            <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+            <p className="text-[10.5px] sm:text-[11px] text-slate-600 mt-0.5 leading-snug">
               {selectedRoleTab === 'admin_qr'
                 ? 'Akses penuh seluruh 32+ unit kerja, konsolidasi Grand Master, Manajemen Akun, Preview Unit, Manajemen Unit, dan ekspor laporan.'
                 : 'Masuk dengan username unit (contoh: unit01 s/d unit32) atau email terdaftar untuk mengelola Risk Register unit Anda.'}
@@ -236,29 +248,29 @@ export const LoginView: React.FC<LoginViewProps> = ({
           {activeError && (
             <div
               role="alert"
-              className="mb-4 flex items-start gap-2.5 rounded-2xl bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-700"
+              className="mb-3 flex items-start gap-2 rounded-2xl bg-red-50 border border-red-200 px-3.5 py-2 text-[11px] text-red-700"
             >
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
-              <span>{activeError}</span>
+              <span className="leading-snug">{activeError}</span>
             </div>
           )}
 
           {successMsg && (
             <div
               role="status"
-              className="mb-4 flex items-start gap-2.5 rounded-2xl bg-green-50 border border-green-200 px-4 py-3 text-xs text-green-800"
+              className="mb-3 flex items-start gap-2 rounded-2xl bg-green-50 border border-green-200 px-3.5 py-2 text-[11px] text-green-800"
             >
               <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-green-600" />
-              <span>{successMsg}</span>
+              <span className="leading-snug">{successMsg}</span>
             </div>
           )}
 
           {resetMode ? (
-            <form onSubmit={handleResetPassword} className="space-y-4">
+            <form onSubmit={handleResetPassword} className="space-y-3">
               <div>
                 <label
                   htmlFor="reset-email"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
                 >
                   Username atau Email Akun MHKN
                 </label>
@@ -271,7 +283,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="contoh: unit01 atau email@mayapadahospital.com"
                     required
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-4 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
                   />
                 </div>
               </div>
@@ -283,14 +295,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setResetMode(false);
                     setError(null);
                   }}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
                 >
                   Kembali
                 </button>
                 <button
                   type="submit"
                   disabled={resetSending}
-                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-mayapada-btn px-4 py-2.5 text-xs font-semibold text-white shadow-sm disabled:opacity-60"
+                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-mayapada-btn px-4 py-2 text-xs font-semibold text-white shadow-sm disabled:opacity-60"
                 >
                   {resetSending && <Loader2 className="h-4 w-4 animate-spin" />}
                   <span>{resetSending ? 'Mengirim...' : 'Kirim Tautan Reset Sandi'}</span>
@@ -298,11 +310,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             </form>
           ) : (
-            <form onSubmit={handleEmailLogin} className="space-y-4">
+            <form onSubmit={handleEmailLogin} className="space-y-3">
               <div>
                 <label
                   htmlFor="login-email"
-                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
                 >
                   {selectedRoleTab === 'unit'
                     ? 'Username Unit atau Email'
@@ -322,21 +334,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         : 'contoh: admin@mayapadahospital.com'
                     }
                     required
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-4 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
                   />
                 </div>
                 {email.trim() && !email.includes('@') && (
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Pemetaan login internal:{' '}
-                    <code className="font-mono text-[#00529B]">
-                      {resolveLoginEmailFromIdentifier(email, DEFAULT_TRIAL_EMAIL_DOMAIN)}
-                    </code>
+                  <p className="mt-1 text-[10.5px] text-slate-500">
+                    Gunakan username atau email resmi yang telah terdaftar di sistem.
                   </p>
                 )}
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex items-center justify-between mb-1">
                   <label
                     htmlFor="login-password"
                     className="block text-xs font-semibold text-slate-700"
@@ -350,7 +359,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       setError(null);
                       setSuccessMsg(null);
                     }}
-                    className="text-xs font-semibold text-[#00529B] hover:text-[#009E60] transition-colors"
+                    className="text-[11px] sm:text-xs font-semibold text-[#00529B] hover:text-[#009E60] transition-colors"
                   >
                     Lupa kata sandi?
                   </button>
@@ -365,7 +374,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Masukkan kata sandi akun"
                     required
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-11 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-10 pr-11 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#00529B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#00529B]/15"
                   />
                   <button
                     type="button"
@@ -381,7 +390,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <button
                 type="submit"
                 disabled={loadingEmail || loadingGoogle}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-mayapada-btn px-5 py-3 text-sm font-semibold text-white shadow-md shadow-[#00529B]/20 transition-all disabled:opacity-60"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-mayapada-btn px-5 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-md shadow-[#00529B]/20 transition-all disabled:opacity-60"
               >
                 {loadingEmail ? (
                   <>
@@ -399,9 +408,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
           )}
 
           {/* Divider */}
-          <div className="my-5 flex items-center gap-3">
+          <div className="my-3.5 flex items-center gap-3">
             <div className="h-px flex-1 bg-slate-200" />
-            <span className="text-[11px] font-medium text-slate-400">
+            <span className="text-[10.5px] sm:text-[11px] font-medium text-slate-400 whitespace-nowrap">
               atau sinkronisasi cloud lintas perangkat
             </span>
             <div className="h-px flex-1 bg-slate-200" />
@@ -412,7 +421,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             type="button"
             onClick={() => void handleGoogleLogin()}
             disabled={loadingGoogle || loadingEmail}
-            className="w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-slate-200 bg-white px-5 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#00529B]/40 hover:bg-sky-50/40 transition-all shadow-xs disabled:opacity-60"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#00529B]/40 hover:bg-sky-50/40 transition-all shadow-xs disabled:opacity-60"
           >
             {loadingGoogle ? (
               <Loader2 className="h-4 w-4 animate-spin text-[#00529B]" />
@@ -441,7 +450,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </span>
           </button>
 
-          <p className="mt-5 text-center text-[11px] text-slate-400 leading-relaxed">
+          <p className="mt-3 text-center text-[10.5px] text-slate-400 leading-snug">
             Akses diverifikasi terhadap akun resmi yang dikelola oleh Departemen Quality &amp; Risk
             (QR) Mayapada Hospital Kuningan.
           </p>

@@ -3,8 +3,8 @@ import { X, Pencil, Star } from 'lucide-react';
 import {
   RiskItem,
   calculateRpnPercentage,
-  calculateScore,
   formatOwnerAdditionalUnitsOnly,
+  getInherentScore,
   getResidualScore,
   getRiskGrading,
   getSemesterRelation,
@@ -35,8 +35,8 @@ export const RiskDetailModal: React.FC<RiskDetailModalProps> = ({
   const isNewS2 = isNewSemester2Risk(risk);
   const relation = getSemesterRelation(risk);
 
-  const inherent = calculateScore(risk.severity, risk.likelihood);
-  const inherentGrading = getRiskGrading(inherent);
+  const inherent = getInherentScore(risk);
+  const inherentGrading = inherent !== null ? getRiskGrading(inherent) : null;
 
   const res1 = isNewS2 ? null : getResidualScore(risk.semester1);
   const grad1 = res1 !== null ? getRiskGrading(res1) : null;
@@ -118,7 +118,11 @@ export const RiskDetailModal: React.FC<RiskDetailModalProps> = ({
                 {risk.isPriority ? ' · Priority Risk' : ''}
               </div>
             </div>
-            <GradingBadge grading={inherentGrading} size="md" />
+            {inherentGrading ? (
+              <GradingBadge grading={inherentGrading} size="md" />
+            ) : grad2 ? (
+              <GradingBadge grading={grad2} size="md" />
+            ) : null}
           </div>
 
           <div>
@@ -131,15 +135,31 @@ export const RiskDetailModal: React.FC<RiskDetailModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
               <div className="text-[11px] font-semibold text-slate-500">Inherent Awal</div>
-              <div className="mt-2 flex items-center justify-between">
-                <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
-                  {inherent}
-                </span>
-                <GradingBadge grading={inherentGrading} />
-              </div>
-              <div className="mt-1.5 text-[11px] text-slate-500 font-mono">
-                S:{risk.severity} × L:{risk.likelihood}
-              </div>
+              {inherent !== null && inherentGrading ? (
+                <>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                      {inherent}
+                    </span>
+                    <GradingBadge grading={inherentGrading} />
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-slate-500 font-mono">
+                    S:{risk.severity} × L:{risk.likelihood}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="mt-2 flex items-center justify-between">
+                    <span className="font-mono text-2xl font-bold text-slate-400">N/A</span>
+                    <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-[#00864C]">
+                      Baru Sem 2
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-[11px] text-slate-500">
+                    Dinilai langsung di Semester 2
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">

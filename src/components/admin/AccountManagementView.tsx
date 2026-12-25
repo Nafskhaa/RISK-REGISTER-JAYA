@@ -14,16 +14,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Info,
-  Sparkles,
-  CalendarClock,
-  CalendarPlus,
   Power,
   History,
-  Clock,
   QrCode,
 } from 'lucide-react';
 import {
-  AccountEffectiveStatus,
   AuthUser,
   HospitalUnit,
   JOB_ROLE_OPTIONS,
@@ -32,20 +27,14 @@ import {
   RiskItem,
   UserAccountRecord,
   UserRole,
-  addDaysToIsoDate,
   buildDefaultJobTitle,
   formatDateTimeWibId,
-  formatTrialDateId,
-  getAccountTrialStatus,
   getRoleDisplayLabel,
-  getTodayWibIsoDate,
-  getTrialDaysRemaining,
   normalizeUnitNameKey,
 } from '../../types/risk';
 import {
   createManagedAccount,
   deleteManagedAccount,
-  extendManagedAccountTrial,
   normalizeUsername,
   requestPasswordReset,
   toggleManagedAccountActive,
@@ -53,7 +42,6 @@ import {
 } from '../../services/firestoreService';
 import { BOOTSTRAPPED_ADMIN_EMAIL } from '../../firebase';
 import { formatFriendlyError } from '../../utils/firestoreErrors';
-import { TrialProvisionModal } from './TrialProvisionModal';
 import { AdminQrAccessModal } from './AdminQrAccessModal';
 import { UnitHierarchyPicker } from './UnitHierarchyPicker';
 
@@ -68,7 +56,6 @@ interface AccountManagementViewProps {
 }
 
 type StatusAccountFilter = 'ALL' | 'active' | 'inactive';
-type StatusTrialFilter = 'ALL' | 'active_trial' | 'expiring_soon' | 'expired' | 'non_trial';
 
 export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   currentUser,
@@ -82,7 +69,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [accountStatusFilter, setAccountStatusFilter] = useState<StatusAccountFilter>('ALL');
-  const [trialStatusFilter, setTrialStatusFilter] = useState<StatusTrialFilter>('ALL');
 
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
@@ -90,20 +76,14 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const [togglingUid, setTogglingUid] = useState<string | null>(null);
 
   // Secondary Modals
-  const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [detailAccount, setDetailAccount] = useState<UserAccountRecord | null>(null);
-  const [extendTarget, setExtendTarget] = useState<UserAccountRecord | null>(null);
-  const [extendStart, setExtendStart] = useState('');
-  const [extendEnd, setExtendEnd] = useState('');
-  const [extending, setExtending] = useState(false);
 
   // Add / Edit Modal State
   const [modalMode, setModalMode] = useState<'create' | 'edit' | null>(null);
   const [editingAccount, setEditingAccount] = useState<UserAccountRecord | null>(null);
 
-  const todayIso = useMemo(() => getTodayWibIsoDate(), []);
   const [role, setRole] = useState<UserRole>('unit');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -114,9 +94,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
   const [fullJobTitle, setFullJobTitle] = useState<string>('');
   const [jobTitleEdited, setJobTitleEdited] = useState<boolean>(false);
   const [active, setActive] = useState(true);
-  const [isTrial, setIsTrial] = useState(true);
-  const [trialStartDate, setTrialStartDate] = useState(todayIso);
-  const [trialEndDate, setTrialEndDate] = useState(() => addDaysToIsoDate(todayIso, 30));
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -172,33 +149,22 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       if (accountStatusFilter === 'active' && !acc.active) return false;
       if (accountStatusFilter === 'inactive' && acc.active) return false;
 
-      const effStatus = getAccountTrialStatus(acc);
-      if (trialStatusFilter === 'active_trial' && effStatus !== 'active_trial') return false;
-      if (trialStatusFilter === 'expiring_soon' && effStatus !== 'expiring_soon') return false;
-      if (trialStatusFilter === 'expired' && effStatus !== 'expired') return false;
-      if (trialStatusFilter === 'non_trial' && acc.isTrial) return false;
-
       if (!q) return true;
       return `${acc.name} ${acc.username} ${acc.email} ${acc.unitName} ${acc.unitCode} ${acc.unitId} ${acc.fullJobTitle ?? ''} ${acc.jobRole ?? ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [sortedAccounts, searchQuery, roleFilter, accountStatusFilter, trialStatusFilter]);
+  }, [sortedAccounts, searchQuery, roleFilter, accountStatusFilter]);
 
   const stats = useMemo(() => {
     const adminCount = accounts.filter((a) => a.role === 'admin_qr').length;
     const unitAccCount = accounts.filter((a) => a.role === 'unit').length;
-    let activeTrial = 0;
-    let expiringSoon = 0;
-    let expired = 0;
+    let activeCount = 0;
     let inactive = 0;
 
     for (const a of accounts) {
-      const s = getAccountTrialStatus(a);
-      if (s === 'inactive') inactive++;
-      else if (s === 'expired') expired++;
-      else if (s === 'expiring_soon') expiringSoon++;
-      else if (s === 'active_trial') activeTrial++;
+      if (a.active) activeCount++;
+      else inactive++;
     }
 
     let loggedInUnits = 0;
@@ -213,9 +179,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       total: accounts.length,
       adminCount,
       unitAccCount,
-      activeTrial,
-      expiringSoon,
-      expired,
+      activeCount,
       inactive,
       unassignedUnits,
       loggedInUnits,
@@ -231,14 +195,11 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     setPassword('');
     setShowPassword(false);
     setAllowedUnitIds([]);
-    const defaultRole = JOB_ROLE_OPTIONS[2]; // Kepala Unit
-    setJobRole(defaultRole.value);
-    setFullJobTitle(buildDefaultJobTitle(defaultRole.value, ''));
+    const defaultRoleValue = 'Kepala Unit';
+    setJobRole(defaultRoleValue);
+    setFullJobTitle(buildDefaultJobTitle(defaultRoleValue, ''));
     setJobTitleEdited(false);
     setActive(true);
-    setIsTrial(true);
-    setTrialStartDate(todayIso);
-    setTrialEndDate(addDaysToIsoDate(todayIso, 30));
     setFormError(null);
     setModalMode('create');
   };
@@ -256,29 +217,23 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       ])
     ).filter(Boolean);
     setAllowedUnitIds(initialAllowed);
-    const validRoleMatch = JOB_ROLE_OPTIONS.find((o) => o.value === acc.jobRole);
-    const matchedRole = validRoleMatch ? validRoleMatch.value : JOB_ROLE_OPTIONS[2].value;
+    const validRoleMatch = JOB_ROLE_OPTIONS.find(
+      (o) => o.value.toLowerCase() === (acc.jobRole ?? '').trim().toLowerCase()
+    );
+    const matchedRole = validRoleMatch ? validRoleMatch.value : 'Kepala Unit';
     setJobRole(matchedRole);
     const firstUnit = initialAllowed.length > 0 ? unitById.get(initialAllowed[0]) : undefined;
     const existingTitle =
-      acc.fullJobTitle || buildDefaultJobTitle(matchedRole, firstUnit?.name ?? acc.unitName);
+      acc.fullJobTitle ||
+      buildDefaultJobTitle(
+        matchedRole,
+        acc.role === 'admin_qr' ? 'QR' : firstUnit?.name ?? acc.unitName
+      );
     setFullJobTitle(existingTitle);
     setJobTitleEdited(Boolean(acc.fullJobTitle));
     setActive(acc.active);
-    setIsTrial(Boolean(acc.isTrial));
-    setTrialStartDate(acc.trialStartDate || todayIso);
-    setTrialEndDate(acc.trialEndDate || addDaysToIsoDate(todayIso, 30));
     setFormError(null);
     setModalMode('edit');
-  };
-
-  const openExtendModal = (acc: UserAccountRecord) => {
-    setExtendTarget(acc);
-    const baseStart = acc.trialStartDate || todayIso;
-    const baseEnd =
-      acc.trialEndDate && acc.trialEndDate >= todayIso ? acc.trialEndDate : todayIso;
-    setExtendStart(baseStart);
-    setExtendEnd(addDaysToIsoDate(baseEnd, 30));
   };
 
   const closeModal = () => {
@@ -291,10 +246,9 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     setRole(nextRole);
     setFormError(null);
     if (nextRole === 'admin_qr') {
-      setIsTrial(false);
       if (!jobTitleEdited && allowedUnitIds.length === 0) {
-        setJobRole(JOB_ROLE_OPTIONS[1].value); // Kepala Departemen
-        setFullJobTitle(buildDefaultJobTitle(JOB_ROLE_OPTIONS[1].value, 'QR'));
+        setJobRole('Kepala Departemen');
+        setFullJobTitle(buildDefaultJobTitle('Kepala Departemen', 'QR'));
       }
     } else if (!jobTitleEdited) {
       const firstUnit = allowedUnitIds.length > 0 ? unitById.get(allowedUnitIds[0]) : undefined;
@@ -346,8 +300,18 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       return;
     }
 
+    const qrUnit =
+      unitById.get('unit_29_qr') ??
+      units.find(
+        (u) => u.code.trim().toUpperCase() === 'QR' || u.name.trim().toUpperCase() === 'QR'
+      ) ??
+      null;
     const primaryUnit =
-      orderedSelectedIds.length > 0 ? unitById.get(orderedSelectedIds[0]) ?? null : null;
+      role === 'admin_qr'
+        ? qrUnit
+        : orderedSelectedIds.length > 0
+        ? unitById.get(orderedSelectedIds[0]) ?? null
+        : null;
 
     if (!fullJobTitle.trim()) {
       setFormError('Nama Jabatan Lengkap wajib diisi.');
@@ -361,6 +325,9 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     const effectiveAllowedNames = orderedSelectedIds
       .map((id) => unitById.get(id)?.name ?? '')
       .filter(Boolean);
+    const effectiveAllowedCodes = orderedSelectedIds
+      .map((id) => unitById.get(id)?.code?.trim().toUpperCase() ?? '')
+      .filter((code) => Boolean(code) && code !== 'ALL');
 
     setSubmitting(true);
     try {
@@ -377,9 +344,10 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           fullJobTitle: fullJobTitle.trim(),
           allowedUnitIds: orderedSelectedIds,
           allowedUnitNames: effectiveAllowedNames,
-          isTrial: role === 'unit' ? isTrial : false,
-          trialStartDate: role === 'unit' && isTrial ? trialStartDate : '',
-          trialEndDate: role === 'unit' && isTrial ? trialEndDate : '',
+          allowedUnitCodes: effectiveAllowedCodes,
+          isTrial: false,
+          trialStartDate: '',
+          trialEndDate: '',
         });
         onToast(
           created.recoveredFromAuth
@@ -401,9 +369,10 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           fullJobTitle: fullJobTitle.trim(),
           allowedUnitIds: orderedSelectedIds,
           allowedUnitNames: effectiveAllowedNames,
-          isTrial: role === 'unit' ? isTrial : false,
-          trialStartDate: role === 'unit' && isTrial ? trialStartDate : '',
-          trialEndDate: role === 'unit' && isTrial ? trialEndDate : '',
+          allowedUnitCodes: effectiveAllowedCodes,
+          isTrial: false,
+          trialStartDate: '',
+          trialEndDate: '',
         });
         if (result.emailChanged) {
           onToast(
@@ -424,23 +393,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       setFormError(formatFriendlyError(err, 'Gagal menyimpan data akun.'));
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleExtendSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!extendTarget) return;
-    setExtending(true);
-    try {
-      await extendManagedAccountTrial(extendTarget, extendEnd, extendStart);
-      onToast(
-        `Masa trial ${extendTarget.unitName || extendTarget.name} diperpanjang hingga ${formatTrialDateId(extendEnd)}.`
-      );
-      setExtendTarget(null);
-    } catch (err) {
-      onToast(formatFriendlyError(err, 'Gagal memperpanjang masa trial.'));
-    } finally {
-      setExtending(false);
     }
   };
 
@@ -487,57 +439,17 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
     }
   };
 
-  const renderTrialBadge = (acc: UserAccountRecord, status: AccountEffectiveStatus) => {
-    if (!acc.isTrial) {
-      return (
-        <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
-          Permanen
-        </span>
-      );
-    }
-    const daysLeft = getTrialDaysRemaining(acc.trialEndDate);
-    if (status === 'expired') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-md bg-red-50 border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700 whitespace-nowrap">
-          <AlertCircle className="h-3 w-3" />
-          <span>Expired</span>
-        </span>
-      );
-    }
-    if (status === 'expiring_soon') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
-          <Clock className="h-3 w-3" />
-          <span>Expiring Soon{daysLeft !== null ? ` (${daysLeft}h)` : ''}</span>
-        </span>
-      );
-    }
-    if (status === 'inactive') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-500 whitespace-nowrap">
-          Trial Dijeda
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 border border-sky-200 px-2 py-0.5 text-[10px] font-bold text-[#00529B] whitespace-nowrap">
-        <CalendarClock className="h-3 w-3" />
-        <span>Active Trial{daysLeft !== null ? ` (${daysLeft}h)` : ''}</span>
-      </span>
-    );
-  };
-
   return (
     <div className="space-y-5">
       {/* Header Banner */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-mhkn-page-banner p-5 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">
-            Manajemen Akun &amp; Akun Trial (32 Unit)
+          <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
+            Manajemen Akun (32 Unit)
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Kelola akun Admin QR serta 32 akun trial unit MHKN, atur masa aktif trial, reset
-            password, dan tinjau tampilan tiap unit melalui Preview Mode yang aman.
+          <p className="text-xs text-sky-100/95 mt-0.5">
+            Kelola akun Admin QR serta akun unit MHKN, atur hak akses unit, reset kata sandi, dan
+            tinjau tampilan tiap unit melalui Preview Mode yang aman.
           </p>
         </div>
 
@@ -545,34 +457,25 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           <button
             type="button"
             onClick={() => setQrModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#00529B]/35 bg-sky-50 px-3.5 py-2.5 text-xs font-semibold text-[#00529B] hover:bg-sky-100 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3.5 py-2.5 text-xs font-semibold text-[#004B87] shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 transition-colors whitespace-nowrap"
           >
-            <QrCode className="h-4 w-4" />
+            <QrCode className="h-4 w-4 text-[#00529B]" />
             <span>QR Akses ADMIN</span>
           </button>
 
           <button
             type="button"
             onClick={() => setLogsModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:border-[#00529B] hover:text-[#00529B] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#004B87] transition-colors whitespace-nowrap tabular-nums"
           >
-            <History className="h-4 w-4" />
+            <History className="h-4 w-4 text-[#00529B]" />
             <span>Riwayat Preview ({previewLogs.length})</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setBatchModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#009E60]/40 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-[#007A4B] hover:bg-emerald-100/80 whitespace-nowrap"
-          >
-            <Sparkles className="h-4 w-4" />
-            <span>Buat 32 Akun Trial</span>
-          </button>
-
-          <button
-            type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2.5 text-xs font-semibold text-white shadow-sm whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#008A48] to-[#00A658] hover:from-[#00783E] hover:to-[#00934D] border border-white/40 px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_16px_rgba(4,24,60,0.28)] hover:-translate-y-0.5 transition-all whitespace-nowrap"
           >
             <UserPlus className="h-4 w-4" />
             <span>Tambah Akun</span>
@@ -590,21 +493,21 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           </div>
         </div>
         <div className="rounded-2xl bg-white p-4 shadow-sm border border-slate-200/80">
-          <div className="text-[11px] font-medium text-slate-500">Active Trial</div>
+          <div className="text-[11px] font-medium text-slate-500">Akun Admin</div>
+          <div className="mt-1 text-2xl font-bold text-[#00864C] font-mono tabular-nums">
+            {stats.adminCount}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-white p-4 shadow-sm border border-slate-200/80">
+          <div className="text-[11px] font-medium text-slate-500">Akun Aktif</div>
           <div className="mt-1 text-2xl font-bold text-[#009E60] font-mono tabular-nums">
-            {stats.activeTrial}
+            {stats.activeCount}
           </div>
         </div>
-        <div className="rounded-2xl bg-white p-4 shadow-sm border border-amber-200/80">
-          <div className="text-[11px] font-medium text-amber-800">Expiring Soon (≤7h)</div>
-          <div className="mt-1 text-2xl font-bold text-amber-600 font-mono tabular-nums">
-            {stats.expiringSoon}
-          </div>
-        </div>
-        <div className="rounded-2xl bg-white p-4 shadow-sm border border-red-200/80">
-          <div className="text-[11px] font-medium text-red-700">Expired / Nonaktif</div>
-          <div className="mt-1 text-2xl font-bold text-red-600 font-mono tabular-nums">
-            {stats.expired + stats.inactive}
+        <div className="rounded-2xl bg-white p-4 shadow-sm border border-slate-200/80">
+          <div className="text-[11px] font-medium text-slate-500">Akun Nonaktif</div>
+          <div className="mt-1 text-2xl font-bold text-slate-600 font-mono tabular-nums">
+            {stats.inactive}
           </div>
         </div>
         <div className="rounded-2xl bg-white p-4 shadow-sm border border-slate-200/80 col-span-2 lg:col-span-1">
@@ -614,18 +517,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Security & Expiring Soon Alert */}
-      {stats.expiringSoon > 0 && (
-        <div className="rounded-2xl bg-amber-50 border border-amber-300 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-900">
-          <Clock className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-          <p className="leading-relaxed">
-            Terdapat <strong>{stats.expiringSoon} akun trial</strong> yang akan berakhir dalam 7 hari
-            ke depan. Gunakan tombol <strong>Perpanjang Trial</strong> pada kolom aksi agar unit
-            tetap dapat melakukan input dan evaluasi risiko.
-          </p>
-        </div>
-      )}
 
       <div className="rounded-2xl bg-sky-50/80 border border-sky-200/80 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-700">
         <div className="flex items-start gap-2.5">
@@ -638,16 +529,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
             <strong>Lihat Tampilan Unit</strong> untuk preview read-only tanpa mengubah sesi ADMIN.
           </p>
         </div>
-        {stats.unassignedUnits > 0 && (
-          <button
-            type="button"
-            onClick={() => setBatchModalOpen(true)}
-            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-[#00529B] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#003F7A] whitespace-nowrap"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Buat {stats.unassignedUnits} Akun Tersisa</span>
-          </button>
-        )}
       </div>
 
       {/* Table Card with Search & Filters */}
@@ -684,23 +565,11 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
               <option value="active">Aktif</option>
               <option value="inactive">Nonaktif</option>
             </select>
-
-            <select
-              value={trialStatusFilter}
-              onChange={(e) => setTrialStatusFilter(e.target.value as StatusTrialFilter)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
-            >
-              <option value="ALL">Status Trial: Semua</option>
-              <option value="active_trial">Active Trial</option>
-              <option value="expiring_soon">Expiring Soon</option>
-              <option value="expired">Expired</option>
-              <option value="non_trial">Permanen (Non-Trial)</option>
-            </select>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs min-w-[1220px]">
+          <table className="w-full text-left border-collapse text-xs min-w-[980px]">
             <thead>
               <tr className="bg-mayapada-gradient-soft text-white">
                 <th className="px-3 py-3 font-semibold w-12 text-center">No.</th>
@@ -708,9 +577,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 <th className="px-3.5 py-3 font-semibold">Username</th>
                 <th className="px-3 py-3 font-semibold text-center">Role</th>
                 <th className="px-3 py-3 font-semibold text-center">Status Akun</th>
-                <th className="px-3 py-3 font-semibold text-center">Status Trial</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Mulai Trial</th>
-                <th className="px-3 py-3 font-semibold whitespace-nowrap">Berakhir Trial</th>
                 <th className="px-3 py-3 font-semibold whitespace-nowrap">Terakhir Login</th>
                 <th className="px-3 py-3 font-semibold text-center w-72">Aksi</th>
               </tr>
@@ -718,7 +584,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
             <tbody className="divide-y divide-slate-100">
               {filteredAccounts.map((acc, index) => {
                 const isSelf = acc.uid === currentUser.uid;
-                const effStatus = getAccountTrialStatus(acc);
 
                 return (
                   <tr key={acc.uid} className="hover:bg-sky-50/40 transition-colors">
@@ -755,8 +620,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                         </div>
                       ) : (
                         <div className="mt-0.5 text-[11px] text-emerald-700 font-medium">
-                          Seluruh Unit MHKN (All Access)
-                          {acc.unitName ? ` · Unit asal: ${acc.unitName}` : ''}
+                          Seluruh Unit MHKN (All Access) · Unit asal: QR
                         </div>
                       )}
                     </td>
@@ -796,24 +660,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                           Nonaktif
                         </span>
                       )}
-                    </td>
-
-                    <td className="px-3 py-3 text-center">{renderTrialBadge(acc, effStatus)}</td>
-
-                    <td className="px-3 py-3 whitespace-nowrap text-[11px] text-slate-600 tabular-nums">
-                      {acc.isTrial ? formatTrialDateId(acc.trialStartDate) : '—'}
-                    </td>
-
-                    <td
-                      className={`px-3 py-3 whitespace-nowrap text-[11px] font-medium tabular-nums ${
-                        effStatus === 'expired'
-                          ? 'text-red-600 font-bold'
-                          : effStatus === 'expiring_soon'
-                          ? 'text-amber-700 font-bold'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      {acc.isTrial ? formatTrialDateId(acc.trialEndDate) : '—'}
                     </td>
 
                     <td className="px-3 py-3 whitespace-nowrap text-[11px] text-slate-600 tabular-nums">
@@ -871,17 +717,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
 
-                          {acc.role === 'unit' && (
-                            <button
-                              type="button"
-                              onClick={() => openExtendModal(acc)}
-                              title="Perpanjang Masa Trial"
-                              className="rounded-lg p-1.5 text-slate-500 hover:bg-emerald-50 hover:text-[#009E60] transition-colors"
-                            >
-                              <CalendarPlus className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-
                           {!isSelf && (
                             <button
                               type="button"
@@ -935,7 +770,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
 
               {filteredAccounts.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-6 py-12 text-center text-slate-500">
+                  <td colSpan={7} className="px-6 py-12 text-center text-slate-500">
                     Belum ada akun yang sesuai filter pencarian.
                   </td>
                 </tr>
@@ -944,15 +779,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
           </table>
         </div>
       </div>
-
-      {/* Batch 32 Trial Account Provisioning Modal */}
-      <TrialProvisionModal
-        open={batchModalOpen}
-        units={units}
-        existingAccounts={accounts}
-        onClose={() => setBatchModalOpen(false)}
-        onToast={onToast}
-      />
 
       {/* QR Code Admin Access Modal */}
       <AdminQrAccessModal
@@ -993,7 +819,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 [
                   'Unit yang Diakses',
                   detailAccount.role === 'admin_qr'
-                    ? `Semua Unit (${units.length} Unit · All Access)`
+                    ? `Semua Unit (${units.length} Unit · All Access) · Unit asal: QR`
                     : (detailAccount.allowedUnitNames && detailAccount.allowedUnitNames.length > 0
                         ? detailAccount.allowedUnitNames
                         : detailAccount.unitName
@@ -1003,21 +829,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                   false,
                 ],
                 ['Status Akun', detailAccount.active ? 'Aktif' : 'Nonaktif', false],
-                [
-                  'Tipe Masa Aktif',
-                  detailAccount.isTrial ? 'Akun Trial' : 'Akun Permanen',
-                  false,
-                ],
-                [
-                  'Mulai Trial',
-                  detailAccount.isTrial ? formatTrialDateId(detailAccount.trialStartDate) : '—',
-                  false,
-                ],
-                [
-                  'Berakhir Trial',
-                  detailAccount.isTrial ? formatTrialDateId(detailAccount.trialEndDate) : '—',
-                  false,
-                ],
                 [
                   'Terakhir Login',
                   formatDateTimeWibId(detailAccount.lastLoginAt),
@@ -1069,100 +880,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Extend Trial Modal */}
-      {extendTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[1px] p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
-            <div className="bg-mayapada-gradient px-5 py-4 text-white flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold flex items-center gap-1.5">
-                  <CalendarPlus className="h-4 w-4" />
-                  <span>Perpanjang Masa Trial</span>
-                </h2>
-                <p className="text-[11px] text-white/85">
-                  {extendTarget.name} ({extendTarget.unitName})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExtendTarget(null)}
-                className="rounded-lg p-1 text-white/90 hover:bg-white/15"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleExtendSubmit} className="p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Mulai Trial</label>
-                  <input
-                    type="date"
-                    value={extendStart}
-                    onChange={(e) => setExtendStart(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-[#00529B] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Berakhir Baru</label>
-                  <input
-                    type="date"
-                    value={extendEnd}
-                    min={extendStart}
-                    onChange={(e) => setExtendEnd(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-[#00529B] focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[7, 14, 30, 60, 90].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => {
-                      const base =
-                        extendTarget.trialEndDate && extendTarget.trialEndDate >= todayIso
-                          ? extendTarget.trialEndDate
-                          : todayIso;
-                      setExtendEnd(addDaysToIsoDate(base, d));
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#009E60] hover:text-[#007A4B]"
-                  >
-                    +{d} Hari
-                  </button>
-                ))}
-              </div>
-              <p className="text-[11px] text-slate-500 leading-relaxed">
-                Akun yang sudah expired akan diaktifkan kembali secara otomatis dan seluruh data
-                Risk Register sebelumnya tetap utuh.
-              </p>
-              <div className="pt-2 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setExtendTarget(null)}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={extending}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2 font-semibold text-white disabled:opacity-60"
-                >
-                  {extending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>Simpan Perpanjangan</span>
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}
@@ -1395,7 +1112,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 </div>
               </div>
 
-              {/* Row 2: Jabatan (4 pilihan resmi), Nama Jabatan Lengkap, & Kata Sandi Awal (create only) */}
+              {/* Row 2: Jabatan (5 pilihan resmi), Nama Jabatan Lengkap, & Kata Sandi Awal (create only) */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -1530,55 +1247,6 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                     Terisi otomatis mengikuti jabatan dan unit pertama yang dicentang, dan dapat
                     diubah secara manual.
                   </p>
-                </div>
-              )}
-
-              {/* Trial settings */}
-              {role === 'unit' && (
-                <div className="rounded-xl bg-sky-50/70 border border-sky-200/80 p-3 space-y-2.5">
-                  <label className="flex items-center justify-between gap-2 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-slate-800">Aktifkan Masa Trial</div>
-                      <div className="text-[11px] text-slate-500">
-                        Terkunci ke mode baca saat masa trial berakhir.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={isTrial}
-                      onChange={(e) => setIsTrial(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-[#00529B]"
-                    />
-                  </label>
-                  {isTrial && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                          Mulai Trial
-                        </label>
-                        <input
-                          type="date"
-                          value={trialStartDate}
-                          onChange={(e) => setTrialStartDate(e.target.value)}
-                          required
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#00529B] focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                          Akhir Trial
-                        </label>
-                        <input
-                          type="date"
-                          value={trialEndDate}
-                          min={trialStartDate}
-                          onChange={(e) => setTrialEndDate(e.target.value)}
-                          required
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#00529B] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
 

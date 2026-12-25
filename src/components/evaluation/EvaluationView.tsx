@@ -1,15 +1,28 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { FileSpreadsheet, FileText, Lock, Plus, GitCompareArrows } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileSpreadsheet,
+  FileText,
+  Lock,
+  Plus,
+  GitCompareArrows,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+} from 'lucide-react';
 import {
   AuthUser,
   EvaluationStatus,
   HospitalUnit,
   RiskActiveSemesters,
+  RiskGrading,
   RiskItem,
   RiskYear,
   SemesterEvaluation,
   calculateRpnPercentage,
-  calculateScore,
+  compareRisksByCode,
+  deriveEvaluationStatusFromGrading,
+  getBaselineGradingForEvaluation,
+  getInherentScore,
   getResidualScore,
   getRiskGrading,
   getSemesterRelation,
@@ -18,6 +31,7 @@ import {
   isSameUnitName,
   isVisibleInSemester,
   normalizeDueMonthName,
+  resolveEffectiveRiskGrading,
 } from '../../types/risk';
 import { GradingBadge, ScorePill } from '../ui/RiskBadges';
 import { RichListRenderer } from '../ui/RichListRenderer';
@@ -41,6 +55,12 @@ interface EvaluationViewProps {
   onAddNewRiskSem2: () => void;
   onToast: (msg: string) => void;
   isReadOnly?: boolean;
+  evalPreset?: {
+    nonce: number;
+    semester?: 'semester1' | 'semester2';
+    status?: 'ALL' | EvaluationStatus;
+    grading?: 'ALL' | RiskGrading;
+  } | null;
 }
 
 type RelationFilter = 'ALL' | 'continuing' | 'new_s2' | 's1_only';
@@ -57,16 +77,52 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
   onAddNewRiskSem2,
   onToast,
   isReadOnly = false,
+  evalPreset = null,
 }) => {
   const [activeSemester, setActiveSemester] = useState<'semester1' | 'semester2'>('semester1');
   const [scopeMode, setScopeMode] = useState<'all' | 'priority'>('all');
   const [relationFilter, setRelationFilter] = useState<RelationFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EvaluationStatus>('ALL');
+  const [gradingFilter, setGradingFilter] = useState<'ALL' | RiskGrading>('ALL');
+  const [codeSort, setCodeSort] = useState<'DEFAULT' | 'ASC' | 'DESC'>('DEFAULT');
   const [highlightUnevaluated, setHighlightUnevaluated] = useState<boolean>(true);
   const [exportingPdf, setExportingPdf] = useState(false);
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingEvalRef = useRef<Record<string, SemesterEvaluation>>({});
+
+  useEffect(() => {
+    // Reconcile pendingEvalRef per risk/semester key so unrelated snapshot updates
+    // never wipe out an in-flight edit before Firestore echoes it back.
+    const nextPending: Record<string, SemesterEvaluation> = {};
+    const riskById = new Map(yearRisks.map((r) => [r.id, r]));
+    for (const [key, pending] of Object.entries(pendingEvalRef.current)) {
+      const sep = key.lastIndexOf('__');
+      if (sep <= 0) continue;
+      const riskId = key.slice(0, sep);
+      const semKey = key.slice(sep + 2) as 'semester1' | 'semester2';
+      const incoming = riskById.get(riskId)?.[semKey];
+      if (!incoming) continue;
+      const synced =
+        incoming.severity === pending.severity &&
+        incoming.likelihood === pending.likelihood &&
+        incoming.status === pending.status;
+      if (!synced) {
+        nextPending[key] = pending;
+      }
+    }
+    pendingEvalRef.current = nextPending;
+  }, [yearRisks]);
+
+  useEffect(() => {
+    if (!evalPreset) return;
+    if (evalPreset.semester) setActiveSemester(evalPreset.semester);
+    if (evalPreset.status !== undefined) setStatusFilter(evalPreset.status);
+    if (evalPreset.grading !== undefined) setGradingFilter(evalPreset.grading);
+    setRelationFilter('ALL');
+  }, [evalPreset]);
 
   const isAdmin = user.role === 'admin_qr';
+  const canSwitchUnit = isAdmin || units.length > 1;
   const isGrandMaster = isAdmin && selectedUnit === 'ALL';
 
   const scopedBase = useMemo(() => {
@@ -91,7 +147,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
   }, [scopedBase]);
 
   const filteredRows = useMemo(() => {
-    return scopedBase.filter((r) => {
+    const semPeriod: 'S1' | 'S2' = activeSemester === 'semester1' ? 'S1' : 'S2';
+    const filtered = scopedBase.filter((r) => {
       const rel = getSemesterRelation(r);
       if (relationFilter !== 'ALL' && rel !== relationFilter) return false;
 
@@ -101,6 +158,11 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
         if (activeSemester === 'semester2' && !isVisibleInSemester(r, 'S2')) return false;
       }
 
+      if (gradingFilter !== 'ALL') {
+        const eff = resolveEffectiveRiskGrading(r, semPeriod);
+        if (eff.isNa || eff.grading !== gradingFilter) return false;
+      }
+
       const evalObj = r[activeSemester];
       const isNaCell = activeSemester === 'semester1' && isNewSemester2Risk(r);
       if (statusFilter !== 'ALL') {
@@ -108,7 +170,16 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
       }
       return true;
     });
-  }, [scopedBase, relationFilter, activeSemester, statusFilter]);
+
+    if (codeSort !== 'DEFAULT') {
+      const sortField = isGrandMaster ? 'mhg' : 'unit';
+      return [...filtered].sort((a, b) =>
+        compareRisksByCode(a, b, codeSort === 'DESC' ? 'desc' : 'asc', sortField)
+      );
+    }
+
+    return filtered;
+  }, [scopedBase, relationFilter, activeSemester, gradingFilter, statusFilter, codeSort, isGrandMaster]);
 
   const summary = useMemo(() => {
     const semKey = activeSemester === 'semester1' ? 'S1' : 'S2';
@@ -117,6 +188,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
     let done = 0;
     let closed = 0;
     let onProgress = 0;
+    let notYet = 0;
     let belum = 0;
     let rpnSum = 0;
     let rpnCount = 0;
@@ -126,11 +198,12 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
       if (ev.status === 'Closed') closed++;
       else if (ev.status === 'Done') done++;
       else if (ev.status === 'On Progress') onProgress++;
+      else if (ev.status === 'Not Yet') notYet++;
       else belum++;
 
       const res = getResidualScore(ev);
       if (res !== null && isEvaluated(ev)) {
-        const inherent = calculateScore(r.severity, r.likelihood);
+        const inherent = getInherentScore(r);
         const rpn = calculateRpnPercentage(inherent, res);
         if (rpn !== null) {
           rpnSum += rpn;
@@ -144,6 +217,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
       done,
       closed,
       onProgress,
+      notYet,
       belum,
       avgRpn: rpnCount > 0 ? Math.round(rpnSum / rpnCount) : 0,
     };
@@ -155,25 +229,34 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
     rawValue: string
   ) => {
     if (activeSemester === 'semester1' && isNewSemester2Risk(risk)) return;
-    const current = risk[activeSemester];
+    const draftKey = `${risk.id}__${activeSemester}`;
+    const current = pendingEvalRef.current[draftKey] ?? risk[activeSemester];
     if (current.status === 'Closed' && !isAdmin) return;
 
     const next: SemesterEvaluation = { ...current };
 
-    if (field === 'severity') {
-      next.severity = rawValue === '' ? null : Number(rawValue);
-      if (next.severity !== null && next.likelihood !== null && next.status === 'Belum Dievaluasi') {
-        next.status = 'On Progress';
+    if (field === 'severity' || field === 'likelihood') {
+      if (field === 'severity') {
+        next.severity = rawValue === '' ? null : Number(rawValue);
+      } else {
+        next.likelihood = rawValue === '' ? null : Number(rawValue);
       }
-    } else if (field === 'likelihood') {
-      next.likelihood = rawValue === '' ? null : Number(rawValue);
-      if (next.severity !== null && next.likelihood !== null && next.status === 'Belum Dievaluasi') {
-        next.status = 'On Progress';
+      if (next.severity !== null && next.likelihood !== null) {
+        const baselineGrading = getBaselineGradingForEvaluation(risk, activeSemester);
+        const evalGrading = getRiskGrading(next.severity * next.likelihood);
+        next.status = deriveEvaluationStatusFromGrading(
+          baselineGrading,
+          evalGrading,
+          current.status
+        );
+      } else if (next.severity === null && next.likelihood === null && current.status !== 'Closed') {
+        next.status = 'Belum Dievaluasi';
       }
     } else if (field === 'status') {
       next.status = rawValue as EvaluationStatus;
     }
 
+    pendingEvalRef.current[draftKey] = next;
     onUpdateEvaluation(risk.id, activeSemester, next);
   };
 
@@ -206,20 +289,20 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Controls & Summary */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 space-y-4">
+      <div className="rounded-2xl bg-mhkn-page-banner p-5 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
-            <h1 className="text-lg font-bold text-slate-900">
+            <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
               Evaluasi {activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'} — {selectedYear}
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-sky-100/95 mt-0.5">
               Ubah nilai residual langsung di tabel atau tambahkan risiko baru khusus Semester 2.
               Skor, grading (max 25), dan RPN tersinkron otomatis ke Risk Assessment All.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-xl bg-slate-100 p-1">
+            <div className="inline-flex items-center rounded-xl bg-[#052960]/40 border border-white/20 p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -228,8 +311,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
                   activeSemester === 'semester1'
-                    ? 'bg-mayapada-gradient text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-[#073882] font-bold shadow-[0_3px_10px_rgba(4,24,60,0.28)]'
+                    : 'text-white/90 hover:bg-white/15 hover:text-white'
                 }`}
               >
                 Semester 1
@@ -239,17 +322,17 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 onClick={() => setActiveSemester('semester2')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
                   activeSemester === 'semester2'
-                    ? 'bg-mayapada-gradient text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-[#073882] font-bold shadow-[0_3px_10px_rgba(4,24,60,0.28)]'
+                    : 'text-white/90 hover:bg-white/15 hover:text-white'
                 }`}
               >
                 Semester 2
                 {relationCounts.newS2 > 0 && (
                   <span
-                    className={`ml-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                    className={`ml-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
                       activeSemester === 'semester2'
-                        ? 'bg-white/25 text-white'
-                        : 'bg-emerald-100 text-[#00864C]'
+                        ? 'bg-emerald-100 text-[#007A44]'
+                        : 'bg-emerald-400/25 text-emerald-100'
                     }`}
                   >
                     +{relationCounts.newS2}
@@ -258,14 +341,14 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
               </button>
             </div>
 
-            <div className="inline-flex items-center rounded-xl bg-slate-100 p-1">
+            <div className="inline-flex items-center rounded-xl bg-[#052960]/40 border border-white/20 p-1">
               <button
                 type="button"
                 onClick={() => setScopeMode('all')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                   scopeMode === 'all'
-                    ? 'bg-white text-[#00529B] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-[#008A48] to-[#00A658] text-white font-bold shadow-[0_3px_10px_rgba(4,24,60,0.28)]'
+                    : 'text-white/90 hover:bg-white/15 hover:text-white'
                 }`}
               >
                 All Risk
@@ -275,8 +358,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 onClick={() => setScopeMode('priority')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                   scopeMode === 'priority'
-                    ? 'bg-white text-[#00529B] shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-gradient-to-r from-[#008A48] to-[#00A658] text-white font-bold shadow-[0_3px_10px_rgba(4,24,60,0.28)]'
+                    : 'text-white/90 hover:bg-white/15 hover:text-white'
                 }`}
               >
                 Risk Priority
@@ -287,13 +370,9 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
               <button
                 type="button"
                 onClick={onAddNewRiskSem2}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-all whitespace-nowrap ${
-                  activeSemester === 'semester2'
-                    ? 'bg-[#009E60] hover:bg-[#00864C]'
-                    : 'bg-[#007C7B] hover:bg-[#006665]'
-                }`}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#008A48] to-[#00A658] hover:from-[#00783E] hover:to-[#00934D] px-4 py-2.5 text-xs font-extrabold tracking-wide text-white border border-white/40 shadow-[0_6px_18px_rgba(4,24,60,0.3)] hover:shadow-[0_10px_24px_rgba(4,24,60,0.38)] hover:-translate-y-0.5 active:translate-y-0 transition-all duration-200 whitespace-nowrap"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4 stroke-[2.75]" />
                 <span>Tambah Risiko Baru Semester 2</span>
               </button>
             )}
@@ -301,7 +380,7 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
             <button
               type="button"
               onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#009E60]/50 hover:text-[#00864C]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#007A44] transition-colors"
             >
               <FileSpreadsheet className="h-3.5 w-3.5 text-[#009E60]" />
               <span>Excel</span>
@@ -311,30 +390,30 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
               type="button"
               disabled={exportingPdf}
               onClick={() => void handleExportPdf()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-mayapada-btn px-3 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/85 bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-[0_3px_10px_rgba(6,28,70,0.18)] hover:bg-sky-50 hover:text-[#004B87] transition-colors disabled:opacity-60"
             >
-              <FileText className="h-3.5 w-3.5" />
+              <FileText className="h-3.5 w-3.5 text-[#00529B]" />
               <span>{exportingPdf ? '...' : 'PDF'}</span>
             </button>
           </div>
         </div>
 
         {/* Semester Comparison Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-1 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 pt-3 border-t border-white/20">
           <button
             type="button"
             onClick={() => setRelationFilter('ALL')}
-            className={`rounded-xl border px-3 py-2 text-left transition-all ${
+            className={`rounded-xl px-3 py-2.5 text-left transition-all ${
               relationFilter === 'ALL'
-                ? 'border-[#00529B] bg-sky-50/90 shadow-xs'
-                : 'border-slate-200 bg-slate-50/70 hover:bg-slate-50'
+                ? 'bg-white border-2 border-white ring-2 ring-sky-200/80 shadow-[0_6px_18px_rgba(4,24,60,0.28)]'
+                : 'bg-white/92 border border-white/50 shadow-[0_3px_10px_rgba(6,28,70,0.14)] hover:bg-white'
             }`}
           >
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#004B87]">
               <GitCompareArrows className="h-3.5 w-3.5 text-[#00529B]" />
               <span>Semua Relasi</span>
             </div>
-            <div className="mt-0.5 font-mono text-base font-bold text-[#00529B] tabular-nums">
+            <div className="mt-0.5 font-mono text-base font-extrabold text-[#004B87] tabular-nums">
               {relationCounts.total}
             </div>
           </button>
@@ -342,14 +421,14 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
           <button
             type="button"
             onClick={() => setRelationFilter('continuing')}
-            className={`rounded-xl border px-3 py-2 text-left transition-all ${
+            className={`rounded-xl px-3 py-2.5 text-left transition-all ${
               relationFilter === 'continuing'
-                ? 'border-[#00529B] bg-sky-50/90 shadow-xs'
-                : 'border-slate-200 bg-white hover:bg-sky-50/40'
+                ? 'bg-white border-2 border-white ring-2 ring-sky-200/80 shadow-[0_6px_18px_rgba(4,24,60,0.28)]'
+                : 'bg-white/92 border border-white/50 shadow-[0_3px_10px_rgba(6,28,70,0.14)] hover:bg-white'
             }`}
           >
-            <div className="text-[11px] font-semibold text-slate-600">Berlanjut (S1 → S2)</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-slate-900 tabular-nums">
+            <div className="text-[11px] font-bold text-slate-700">Berlanjut (S1 → S2)</div>
+            <div className="mt-0.5 font-mono text-base font-extrabold text-slate-900 tabular-nums">
               {relationCounts.continuing}
             </div>
           </button>
@@ -360,14 +439,14 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
               setRelationFilter('new_s2');
               setActiveSemester('semester2');
             }}
-            className={`rounded-xl border px-3 py-2 text-left transition-all ${
+            className={`rounded-xl px-3 py-2.5 text-left transition-all ${
               relationFilter === 'new_s2'
-                ? 'border-[#009E60] bg-emerald-50 shadow-xs'
-                : 'border-emerald-200/80 bg-emerald-50/40 hover:bg-emerald-50/80'
+                ? 'bg-white border-2 border-emerald-400 ring-2 ring-emerald-200/80 shadow-[0_6px_18px_rgba(4,24,60,0.28)]'
+                : 'bg-white/92 border border-white/50 shadow-[0_3px_10px_rgba(6,28,70,0.14)] hover:bg-white'
             }`}
           >
-            <div className="text-[11px] font-semibold text-[#00864C]">New Risk - Semester 2</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-[#00864C] tabular-nums">
+            <div className="text-[11px] font-bold text-[#007A44]">New Risk - Semester 2</div>
+            <div className="mt-0.5 font-mono text-base font-extrabold text-[#007A44] tabular-nums">
               {relationCounts.newS2}
             </div>
           </button>
@@ -375,70 +454,76 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
           <button
             type="button"
             onClick={() => setRelationFilter('s1_only')}
-            className={`rounded-xl border px-3 py-2 text-left transition-all ${
+            className={`rounded-xl px-3 py-2.5 text-left transition-all ${
               relationFilter === 's1_only'
-                ? 'border-amber-500 bg-amber-50 shadow-xs'
-                : 'border-amber-200/80 bg-amber-50/40 hover:bg-amber-50/80'
+                ? 'bg-white border-2 border-amber-400 ring-2 ring-amber-200/80 shadow-[0_6px_18px_rgba(4,24,60,0.28)]'
+                : 'bg-white/92 border border-white/50 shadow-[0_3px_10px_rgba(6,28,70,0.14)] hover:bg-white'
             }`}
           >
-            <div className="text-[11px] font-semibold text-amber-900">Hanya Semester 1</div>
-            <div className="mt-0.5 font-mono text-base font-bold text-amber-800 tabular-nums">
+            <div className="text-[11px] font-bold text-amber-800">Hanya Semester 1</div>
+            <div className="mt-0.5 font-mono text-base font-extrabold text-amber-700 tabular-nums">
               {relationCounts.s1Only}
             </div>
           </button>
         </div>
 
         {/* Summary Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
-          <div className="rounded-xl bg-slate-50 border border-slate-200/70 px-3 py-2">
-            <div className="text-[11px] text-slate-500">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-slate-600">
               Total {activeSemester === 'semester1' ? 'S1' : 'S2'}
             </div>
-            <div className="text-base font-bold text-slate-900 font-mono tabular-nums">
+            <div className="text-base font-extrabold text-slate-900 font-mono tabular-nums">
               {summary.total}
             </div>
           </div>
-          <div className="rounded-xl bg-green-50/70 border border-green-200/70 px-3 py-2">
-            <div className="text-[11px] text-green-800">Done</div>
-            <div className="text-base font-bold text-green-700 font-mono tabular-nums">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-emerald-700">Done</div>
+            <div className="text-base font-extrabold text-emerald-700 font-mono tabular-nums">
               {summary.done}
             </div>
           </div>
-          <div className="rounded-xl bg-sky-50/80 border border-sky-200/80 px-3 py-2">
-            <div className="text-[11px] text-[#00529B]">Closed</div>
-            <div className="text-base font-bold text-[#00529B] font-mono tabular-nums">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-[#004B87]">Closed</div>
+            <div className="text-base font-extrabold text-[#004B87] font-mono tabular-nums">
               {summary.closed}
             </div>
           </div>
-          <div className="rounded-xl bg-yellow-50/90 border border-yellow-200 px-3 py-2">
-            <div className="text-[11px] text-yellow-900">On Progress</div>
-            <div className="text-base font-bold text-yellow-800 font-mono tabular-nums">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-amber-700">On Progress</div>
+            <div className="text-base font-extrabold text-amber-700 font-mono tabular-nums">
               {summary.onProgress}
             </div>
           </div>
-          <div className="rounded-xl bg-slate-100/80 border border-slate-200 px-3 py-2">
-            <div className="text-[11px] text-slate-600">Belum Dievaluasi</div>
-            <div className="text-base font-bold text-slate-700 font-mono tabular-nums">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-rose-700">Not Yet</div>
+            <div className="text-base font-extrabold text-rose-700 font-mono tabular-nums">
+              {summary.notYet}
+            </div>
+          </div>
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-slate-600">Belum Dievaluasi</div>
+            <div className="text-base font-extrabold text-slate-800 font-mono tabular-nums">
               {summary.belum}
             </div>
           </div>
-          <div className="rounded-xl bg-emerald-50/80 border border-emerald-200/80 px-3 py-2">
-            <div className="text-[11px] text-[#00864C]">Rata-rata RPN</div>
-            <div className="text-base font-bold text-[#00864C] font-mono tabular-nums">
+          <div className="rounded-xl bg-white/95 border border-white/60 shadow-[0_3px_10px_rgba(6,28,70,0.14)] px-3 py-2">
+            <div className="text-[11px] font-semibold text-[#007A44]">Rata-rata RPN</div>
+            <div className="text-base font-extrabold text-[#007A44] font-mono tabular-nums">
               {summary.avgRpn}%
             </div>
           </div>
         </div>
 
         {/* Filter Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/20">
           <div className="flex flex-wrap items-center gap-2">
-            {isAdmin && (
+            {canSwitchUnit && (
               <select
                 value={selectedUnit}
                 onChange={(e) => onSelectUnit(e.target.value)}
                 aria-label="Filter Unit Evaluasi"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-[#00529B] focus:outline-none"
+                className="rounded-xl border border-white/80 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
               >
                 <option value="ALL">Semua Unit</option>
                 {units.map((u) => (
@@ -449,16 +534,39 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
               </select>
             )}
 
+            <select
+              value={gradingFilter}
+              onChange={(e) => setGradingFilter(e.target.value as 'ALL' | RiskGrading)}
+              aria-label="Filter Grading Evaluasi"
+              className="rounded-xl border border-white/80 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+            >
+              <option value="ALL">Semua Grading</option>
+              <option value="HIGH">High (12–25)</option>
+              <option value="MODERATE">Moderate (5–11)</option>
+              <option value="LOW">Low (1–4)</option>
+            </select>
+
+            <select
+              value={codeSort}
+              onChange={(e) => setCodeSort(e.target.value as 'DEFAULT' | 'ASC' | 'DESC')}
+              aria-label="Urutkan Kode Risiko Evaluasi"
+              className="rounded-xl border border-white/80 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 shadow-[0_2px_8px_rgba(6,28,70,0.14)] focus:border-white focus:ring-2 focus:ring-sky-200/70 focus:outline-none"
+            >
+              <option value="DEFAULT">Urutan Default</option>
+              <option value="ASC">Kode A–Z (001→...)</option>
+              <option value="DESC">Kode Z–A (...→001)</option>
+            </select>
+
             <div className="inline-flex flex-wrap items-center gap-1">
-              {(['ALL', 'Done', 'Closed', 'On Progress', 'Belum Dievaluasi'] as const).map((st) => (
+              {(['ALL', 'Done', 'Closed', 'On Progress', 'Not Yet', 'Belum Dievaluasi'] as const).map((st) => (
                 <button
                   key={st}
                   type="button"
                   onClick={() => setStatusFilter(st)}
-                  className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-all whitespace-nowrap ${
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
                     statusFilter === st
-                      ? 'bg-mayapada-gradient text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      ? 'bg-white text-[#073882] font-bold border border-white shadow-sm'
+                      : 'bg-[#052960]/40 text-white/95 border border-white/25 hover:bg-white/20 hover:text-white'
                   }`}
                 >
                   {st === 'ALL' ? 'Semua Status' : st}
@@ -467,12 +575,12 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-white cursor-pointer select-none">
             <input
               type="checkbox"
               checked={highlightUnevaluated}
               onChange={(e) => setHighlightUnevaluated(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-[#00529B] focus:ring-[#00529B]"
+              className="h-4 w-4 rounded border-white/70 bg-white text-[#00529B] accent-[#FACC15] focus:ring-sky-200"
             />
             <span>Sorot kuning belum dievaluasi</span>
           </label>
@@ -521,7 +629,21 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                   No
                 </th>
                 <th className="px-3 py-3 font-semibold w-[168px] min-w-[168px] whitespace-nowrap sticky left-[44px] z-30 bg-[#004B87] border-r border-white/20">
-                  Risk Code
+                  <button
+                    type="button"
+                    onClick={() => setCodeSort((prev) => (prev === 'ASC' ? 'DESC' : 'ASC'))}
+                    className="inline-flex items-center gap-1.5 hover:text-sky-100"
+                    title="Urutkan Risk Code (A–Z / Z–A secara numerik)"
+                  >
+                    <span>Risk Code</span>
+                    {codeSort === 'ASC' ? (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    ) : codeSort === 'DESC' ? (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ArrowUpDown className="h-3.5 w-3.5 opacity-75" />
+                    )}
+                  </button>
                 </th>
                 <th className="px-3 py-3 font-semibold w-40 text-center">Relasi Semester</th>
                 <th className="px-3 py-3 font-semibold w-36">Risk Category</th>
@@ -537,10 +659,18 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 <th className="px-2 py-3 font-semibold text-center w-24 bg-[#006CA4]">Inherent Risk</th>
                 <th className="px-2.5 py-3 font-semibold text-center w-26 bg-[#006CA4]">Grading</th>
 
-                <th className="px-2 py-3 font-semibold text-center w-24 bg-[#009457]">Severity 2</th>
-                <th className="px-2 py-3 font-semibold text-center w-32 leading-tight bg-[#009457]">Likelihood/Probability 3</th>
-                <th className="px-2 py-3 font-semibold text-center w-26 bg-[#009457]">Inherent Risk 4</th>
-                <th className="px-2.5 py-3 font-semibold text-center w-26 bg-[#009457]">Grading 5</th>
+                <th className="px-2 py-3 font-semibold text-center w-28 leading-tight bg-[#009457]">
+                  Severity {activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'}
+                </th>
+                <th className="px-2 py-3 font-semibold text-center w-36 leading-tight bg-[#009457]">
+                  Likelihood/Probability {activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'}
+                </th>
+                <th className="px-2 py-3 font-semibold text-center w-28 leading-tight bg-[#009457]">
+                  Inherent Risk {activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'}
+                </th>
+                <th className="px-2.5 py-3 font-semibold text-center w-28 leading-tight bg-[#009457]">
+                  Grading {activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'}
+                </th>
                 <th className="px-2.5 py-3 font-semibold text-center w-20 bg-[#009457]">RPN</th>
                 <th className="px-3 py-3 font-semibold text-center w-38 bg-[#009457]">Status</th>
               </tr>
@@ -552,8 +682,8 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                 const isSem1Na = activeSemester === 'semester1' && isNewS2;
                 const isSem2Inactive = activeSemester === 'semester2' && relation === 's1_only';
 
-                const inherent = calculateScore(risk.severity, risk.likelihood);
-                const inherentGrading = getRiskGrading(inherent);
+                const inherent = getInherentScore(risk);
+                const inherentGrading = inherent !== null ? getRiskGrading(inherent) : null;
 
                 const evalObj = risk[activeSemester];
                 const residual = isSem1Na ? null : getResidualScore(evalObj);
@@ -599,25 +729,32 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                           New Risk - Semester 2
                         </span>
                       ) : (
-                        <select
-                          disabled={isReadOnly}
-                          value={relation === 's1_only' ? 'S1_ONLY' : 'BOTH'}
-                          onChange={(e) =>
-                            onUpdateActiveSemesters(
-                              risk.id,
-                              e.target.value as RiskActiveSemesters
-                            )
-                          }
-                          aria-label={`Kontinuitas semester untuk ${risk.riskCodeUnit}`}
-                          className={`rounded-lg border px-2 py-1 text-[11px] font-semibold focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed ${
-                            relation === 's1_only'
-                              ? 'border-amber-300 bg-amber-50 text-amber-900'
-                              : 'border-sky-200 bg-sky-50 text-[#00529B]'
-                          }`}
-                        >
-                          <option value="BOTH">Lanjut Semester 2</option>
-                          <option value="S1_ONLY">Hanya Semester 1</option>
-                        </select>
+                        <div className="flex flex-col items-center gap-1">
+                          <select
+                            disabled={isReadOnly}
+                            value={relation === 's1_only' ? 'S1_ONLY' : 'BOTH'}
+                            onChange={(e) =>
+                              onUpdateActiveSemesters(
+                                risk.id,
+                                e.target.value as RiskActiveSemesters
+                              )
+                            }
+                            aria-label={`Kontinuitas semester untuk ${risk.riskCodeUnit}`}
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-semibold focus:outline-none disabled:opacity-65 disabled:cursor-not-allowed ${
+                              relation === 's1_only'
+                                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                                : 'border-sky-200 bg-sky-50 text-[#00529B]'
+                            }`}
+                          >
+                            <option value="BOTH">Lanjut Semester 2</option>
+                            <option value="S1_ONLY">Hanya Semester 1</option>
+                          </select>
+                          {relation === 'continuing' && activeSemester === 'semester2' && (
+                            <span className="inline-flex items-center rounded bg-blue-100 border border-blue-200 px-1.5 py-0.5 text-[9px] font-bold text-blue-800">
+                              Carry Forward
+                            </span>
+                          )}
+                        </div>
                       )}
                     </td>
 
@@ -654,16 +791,24 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                     </td>
 
                     <td className="px-2 py-3 text-center font-mono font-semibold text-slate-700 bg-slate-50/60 tabular-nums">
-                      {risk.severity}
+                      {risk.severity ?? <span className="text-slate-400 font-normal">N/A</span>}
                     </td>
                     <td className="px-2 py-3 text-center font-mono font-semibold text-slate-700 bg-slate-50/60 tabular-nums">
-                      {risk.likelihood}
+                      {risk.likelihood ?? <span className="text-slate-400 font-normal">N/A</span>}
                     </td>
                     <td className="px-2 py-3 text-center bg-slate-50/60">
-                      <ScorePill score={inherent} />
+                      {inherent !== null ? (
+                        <ScorePill score={inherent} />
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">N/A</span>
+                      )}
                     </td>
                     <td className="px-2.5 py-3 text-center bg-slate-50/60 border-r border-slate-200/70">
-                      <GradingBadge grading={inherentGrading} />
+                      {inherentGrading ? (
+                        <GradingBadge grading={inherentGrading} />
+                      ) : (
+                        <span className="text-[11px] font-medium text-slate-400">N/A</span>
+                      )}
                     </td>
 
                     {isSem1Na ? (
@@ -680,8 +825,17 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                             value={evalObj.severity ?? ''}
                             disabled={lockedClosed}
                             onChange={(e) => handleFieldChange(risk, 'severity', e.target.value)}
-                            aria-label={`Severity 2 untuk ${risk.riskCodeUnit}`}
-                            className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#00529B] focus:outline-none"
+                            aria-label={`Severity ${activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'} untuk ${risk.riskCodeUnit}`}
+                            title={
+                              evalObj.severity === null && evalObj.likelihood !== null
+                                ? 'Lengkapi Severity agar skor dan matriks semester terhitung'
+                                : undefined
+                            }
+                            className={`w-16 rounded-lg border bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#00529B] focus:outline-none ${
+                              evalObj.severity === null && evalObj.likelihood !== null
+                                ? 'border-amber-400 ring-1 ring-amber-300'
+                                : 'border-slate-300'
+                            }`}
                           >
                             <option value="">—</option>
                             {[1, 2, 3, 4, 5].map((n) => (
@@ -697,8 +851,17 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                             value={evalObj.likelihood ?? ''}
                             disabled={lockedClosed}
                             onChange={(e) => handleFieldChange(risk, 'likelihood', e.target.value)}
-                            aria-label={`Likelihood/Probability 3 untuk ${risk.riskCodeUnit}`}
-                            className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#00529B] focus:outline-none"
+                            aria-label={`Likelihood/Probability ${activeSemester === 'semester1' ? 'Semester 1' : 'Semester 2'} untuk ${risk.riskCodeUnit}`}
+                            title={
+                              evalObj.likelihood === null && evalObj.severity !== null
+                                ? 'Lengkapi Likelihood agar skor dan matriks semester terhitung'
+                                : undefined
+                            }
+                            className={`w-16 rounded-lg border bg-white px-2 py-1.5 text-xs font-mono font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#00529B] focus:outline-none ${
+                              evalObj.likelihood === null && evalObj.severity !== null
+                                ? 'border-amber-400 ring-1 ring-amber-300'
+                                : 'border-slate-300'
+                            }`}
                           >
                             <option value="">—</option>
                             {[1, 2, 3, 4, 5].map((n) => (
@@ -753,12 +916,15 @@ export const EvaluationView: React.FC<EvaluationViewProps> = ({
                                   ? 'border-green-300 bg-green-50 text-green-800'
                                   : evalObj.status === 'On Progress'
                                   ? 'border-yellow-300 bg-yellow-100 text-yellow-900'
+                                  : evalObj.status === 'Not Yet'
+                                  ? 'border-rose-300 bg-rose-50 text-rose-800'
                                   : 'border-slate-300 bg-white text-slate-600'
                               }`}
                             >
                               <option value="Done">Done</option>
                               <option value="Closed">Closed</option>
                               <option value="On Progress">On Progress</option>
+                              <option value="Not Yet">Not Yet</option>
                               <option value="Belum Dievaluasi">Belum Dievaluasi</option>
                             </select>
                             {lockedClosed && (

@@ -3,20 +3,23 @@ import {
   HospitalUnit,
   MIN_RISK_YEAR,
   RISK_CATEGORIES,
+  RiskAuditLogRecord,
   RiskCategoryName,
   RiskItem,
   RiskYear,
   UserAccountRecord,
   calculateRpnPercentage,
-  calculateScore,
   formatOwnerAdditionalUnitsOnly,
+  getInherentScore,
   getResidualScore,
   getRiskGrading,
   getSemesterRelation,
   isNewSemester2Risk,
   isSameUnitName,
+  isVisibleInSemester,
   normalizeDueMonthName,
   resolveActiveEvaluation,
+  resolveEffectiveRiskGrading,
 } from '../types/risk';
 import { toDisplayPlainText } from './richList';
 
@@ -27,30 +30,33 @@ export interface ExportContext {
   period?: 'ALL' | 'S1' | 'S2';
 }
 
-const EXACT_22_HEADERS = [
-  'No',
-  'Risk Code',
-  'Risk Code Unit',
-  'Risk Category',
-  'Risk Description',
-  'Impact Description',
-  'Risk Reporter',
-  'Risk Owner Utama',
-  'Risk Owner Tambahan',
-  'Severity',
-  'Likelihood/Probability',
-  'Inherent Risk',
-  'Grading',
-  'Mitigation Plan or Measurement',
-  'Due Date',
-  'Due Date Month',
-  'Severity 2',
-  'Likelihood/Probability 3',
-  'Inherent Risk 4',
-  'Grading 5',
-  'RPN',
-  'Status',
-];
+function getExact22Headers(period: 'ALL' | 'S1' | 'S2'): string[] {
+  const semLabel = period === 'S1' ? 'Semester 1' : 'Semester 2';
+  return [
+    'No',
+    'Risk Code',
+    'Risk Code Unit',
+    'Risk Category',
+    'Risk Description',
+    'Impact Description',
+    'Risk Reporter',
+    'Risk Owner Utama',
+    'Risk Owner Tambahan',
+    'Severity',
+    'Likelihood/Probability',
+    'Inherent Risk',
+    'Grading',
+    'Mitigation Plan or Measurement',
+    'Due Date',
+    'Due Date Month',
+    `Severity ${semLabel}`,
+    `Likelihood/Probability ${semLabel}`,
+    `Inherent Risk ${semLabel}`,
+    `Grading ${semLabel}`,
+    'RPN',
+    'Status',
+  ];
+}
 
 /**
  * Generates and downloads a formatted Excel (.xlsx) workbook
@@ -67,11 +73,11 @@ export function exportRisksToXlsx(risks: RiskItem[], ctx: ExportContext): void {
       ? 'Semester 2'
       : 'Keseluruhan (S1 & S2)';
 
-  const dataRows: Array<Array<string | number>> = [EXACT_22_HEADERS];
+  const dataRows: Array<Array<string | number>> = [getExact22Headers(period)];
 
   risks.forEach((r, idx) => {
-    const inherent = calculateScore(r.severity, r.likelihood);
-    const inherentGrading = getRiskGrading(inherent);
+    const inherent = getInherentScore(r);
+    const inherentGrading = inherent !== null ? getRiskGrading(inherent) : 'N/A';
     const evalView = resolveActiveEvaluation(r, period);
     const fullMonth = normalizeDueMonthName(r.dueDateMonth) || '';
     const statusText = evalView.isNa
@@ -90,9 +96,9 @@ export function exportRisksToXlsx(risks: RiskItem[], ctx: ExportContext): void {
       r.reporter || '',
       r.ownerPrimary,
       formatOwnerAdditionalUnitsOnly(r.ownerAdditional) || '',
-      r.severity,
-      r.likelihood,
-      inherent,
+      r.severity ?? 'N/A',
+      r.likelihood ?? 'N/A',
+      inherent ?? 'N/A',
       inherentGrading,
       toDisplayPlainText(r.mitigationPlan),
       r.dueDate || '',
@@ -142,10 +148,10 @@ export function exportRisksToXlsx(risks: RiskItem[], ctx: ExportContext): void {
     46, // Mitigation Plan or Measurement
     13, // Due Date
     16, // Due Date Month
-    12, // Severity 2
-    24, // Likelihood/Probability 3
-    15, // Inherent Risk 4
-    12, // Grading 5
+    18, // Severity Semester 1/2
+    30, // Likelihood/Probability Semester 1/2
+    22, // Inherent Risk Semester 1/2
+    18, // Grading Semester 1/2
     10, // RPN
     18, // Status
   ];
@@ -162,9 +168,18 @@ export function exportRisksToXlsx(risks: RiskItem[], ctx: ExportContext): void {
     return { hpt: Math.min(180, Math.max(22, maxLines * 14)) };
   });
 
-  const highCount = risks.filter((r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'HIGH').length;
-  const modCount = risks.filter((r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'MODERATE').length;
-  const lowCount = risks.filter((r) => getRiskGrading(calculateScore(r.severity, r.likelihood)) === 'LOW').length;
+  const highCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'HIGH';
+  }).length;
+  const modCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'MODERATE';
+  }).length;
+  const lowCount = risks.filter((r) => {
+    const eff = resolveEffectiveRiskGrading(r, period);
+    return !eff.isNa && eff.grading === 'LOW';
+  }).length;
   const prioCount = risks.filter((r) => r.isPriority).length;
 
   const generatedAt = new Intl.DateTimeFormat('id-ID', {
@@ -217,20 +232,22 @@ export interface ImportedRiskDraft {
 }
 
 /**
- * Generates and downloads the full 5-sheet Master Excel (.xlsx) workbook
+ * Generates and downloads the full 10-sheet Master Excel (.xlsx) workbook
  * specifically formatted to upload to Google Drive -> Open with Google Sheets
- * and connect seamlessly with Code.gs.
+ * and connect seamlessly with Code.gs (zero duplication across sheets).
  */
 export function exportMasterRiskWorkbook(
   risks: RiskItem[],
   units: HospitalUnit[],
-  accounts: UserAccountRecord[]
+  accounts: UserAccountRecord[],
+  auditLogs: RiskAuditLogRecord[] = []
 ): void {
   const wb = XLSX.utils.book_new();
+  const uniqueRisks = Array.from(new Map(risks.map((r) => [r.id, r])).values());
 
-  // Sheet 1: Risks_Master
-  const riskRows = risks.map((r) => {
-    const inherent = calculateScore(r.severity, r.likelihood);
+  // Sheet 1: Risks_Master (Master Risk Register MHG)
+  const riskRows = uniqueRisks.map((r) => {
+    const inherent = getInherentScore(r);
     const isNewS2 = isNewSemester2Risk(r);
     const relation = getSemesterRelation(r);
     const relationLabel =
@@ -246,8 +263,8 @@ export function exportMasterRiskWorkbook(
     return {
       ID: r.id,
       Tahun: r.year,
-      'Periode Risiko': relationLabel,
-      'Risk Code': r.riskCodeMhg,
+      'Relasi Semester': relationLabel,
+      'Risk Code (MHG)': r.riskCodeMhg,
       'Risk Code Unit': r.riskCodeUnit,
       'Risk Category': r.category,
       'Risk Description': toDisplayPlainText(r.description),
@@ -255,46 +272,141 @@ export function exportMasterRiskWorkbook(
       'Risk Reporter': r.reporter,
       'Risk Owner Utama': r.ownerPrimary,
       'Risk Owner Tambahan': formatOwnerAdditionalUnitsOnly(r.ownerAdditional) || '-',
-      Severity: r.severity,
-      'Likelihood/Probability': r.likelihood,
-      'Inherent Risk': inherent,
-      Grading: getRiskGrading(inherent),
-      'Mitigation Plan or Measurement': toDisplayPlainText(r.mitigationPlan),
+      Severity: r.severity ?? 'N/A',
+      Likelihood: r.likelihood ?? 'N/A',
+      'Inherent Risk': inherent ?? 'N/A',
+      'Grading S1 Awal': inherent !== null ? getRiskGrading(inherent) : 'N/A',
+      'Mitigation Plan': toDisplayPlainText(r.mitigationPlan),
       'Due Date': r.dueDate || '',
-      'Due Date Month': normalizeDueMonthName(r.dueDateMonth),
+      'Due Month': normalizeDueMonthName(r.dueDateMonth),
       Priority: r.isPriority ? 'YA' : 'TIDAK',
-      'Semester 1 Severity 2': isNewS2 ? 'N/A' : (r.semester1.severity ?? ''),
-      'Semester 1 Likelihood/Probability 3': isNewS2 ? 'N/A' : (r.semester1.likelihood ?? ''),
-      'Semester 1 Inherent Risk 4': isNewS2 ? 'N/A' : (res1 ?? ''),
-      'Semester 1 Grading 5': isNewS2 ? 'N/A' : (res1 !== null ? getRiskGrading(res1) : ''),
-      'Semester 1 RPN (%)': isNewS2 ? 'N/A' : (rpn1 !== null ? `${rpn1}%` : ''),
-      'Semester 1 Status': isNewS2 ? 'N/A (Baru Sem 2)' : r.semester1.status,
-      'Semester 2 Severity 2': relation === 's1_only' ? '' : (r.semester2.severity ?? ''),
-      'Semester 2 Likelihood/Probability 3': relation === 's1_only' ? '' : (r.semester2.likelihood ?? ''),
-      'Semester 2 Inherent Risk 4': relation === 's1_only' ? '' : (res2 ?? ''),
-      'Semester 2 Grading 5': relation === 's1_only' ? '' : (res2 !== null ? getRiskGrading(res2) : ''),
-      'Semester 2 RPN (%)': relation === 's1_only' ? '' : (rpn2 !== null ? `${rpn2}%` : ''),
-      'Semester 2 Status': relation === 's1_only' ? 'Hanya Sem 1' : r.semester2.status,
+      'Sem1 S': isNewS2 ? 'N/A' : (r.semester1.severity ?? ''),
+      'Sem1 L': isNewS2 ? 'N/A' : (r.semester1.likelihood ?? ''),
+      'Sem1 Residual': isNewS2 ? 'N/A' : (res1 ?? ''),
+      'Sem1 Grading': isNewS2 ? 'N/A' : (res1 !== null ? getRiskGrading(res1) : ''),
+      'Sem1 RPN (%)': isNewS2 ? 'N/A' : (rpn1 !== null ? `${rpn1}%` : ''),
+      'Sem1 Status': isNewS2 ? 'N/A' : r.semester1.status,
+      'Sem2 S': relation === 's1_only' ? '' : (r.semester2.severity ?? ''),
+      'Sem2 L': relation === 's1_only' ? '' : (r.semester2.likelihood ?? ''),
+      'Sem2 Residual': relation === 's1_only' ? '' : (res2 ?? ''),
+      'Sem2 Grading': relation === 's1_only' ? '' : (res2 !== null ? getRiskGrading(res2) : ''),
+      'Sem2 RPN (%)': relation === 's1_only' ? '' : (rpn2 !== null ? `${rpn2}%` : ''),
+      'Sem2 Status': relation === 's1_only' ? 'Hanya Sem 1' : r.semester2.status,
       'Updated At': r.updatedAt,
     };
   });
-  const wsRisks = XLSX.utils.json_to_sheet(
-    riskRows.length > 0 ? riskRows : [{ ID: '', Tahun: 2026, 'Risk Category': 'Operational' }]
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      riskRows.length > 0 ? riskRows : [{ ID: '', Tahun: 2026, 'Risk Category': 'Operational' }]
+    ),
+    'Risks_Master'
   );
-  XLSX.utils.book_append_sheet(wb, wsRisks, 'Risks_Master');
 
-  // Sheet 2: Rekap_Kategori (8 Risk Category MHKN)
+  // Sheet 2: Risk_Per_Unit (terurut per unit & kode unit kategori)
+  const perUnitRows = [...uniqueRisks]
+    .sort((a, b) => {
+      const unitCmp = a.ownerPrimary.localeCompare(b.ownerPrimary);
+      return unitCmp !== 0 ? unitCmp : a.riskCodeUnit.localeCompare(b.riskCodeUnit);
+    })
+    .map((r) => {
+      const inherent = getInherentScore(r);
+      const effS1 = resolveEffectiveRiskGrading(r, 'S1');
+      const effS2 = resolveEffectiveRiskGrading(r, 'S2');
+      return {
+        ID: r.id,
+        Tahun: r.year,
+        'Unit Kerja': r.ownerPrimary,
+        'Risk Code Unit': r.riskCodeUnit,
+        'Risk Code (MHG)': r.riskCodeMhg,
+        'Risk Category': r.category,
+        'Risk Description': toDisplayPlainText(r.description),
+        'Inherent Risk': inherent ?? 'N/A',
+        'Grading Awal': inherent !== null ? getRiskGrading(inherent) : 'N/A',
+        'Mitigation Plan': toDisplayPlainText(r.mitigationPlan),
+        'Due Date': r.dueDate || '',
+        Priority: r.isPriority ? 'YA' : 'TIDAK',
+        'Grading S1': effS1.isNa ? 'N/A' : effS1.grading,
+        'Status S1': isNewSemester2Risk(r) ? 'N/A' : r.semester1.status,
+        'Grading S2': effS2.isNa ? 'Belum Dievaluasi' : effS2.grading,
+        'Status S2': r.semester2.status,
+        'Updated At': r.updatedAt,
+      };
+    });
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      perUnitRows.length > 0 ? perUnitRows : [{ Info: 'Belum ada data risiko per unit.' }]
+    ),
+    'Risk_Per_Unit'
+  );
+
+  // Sheet 3: Risk_Priority
+  const priorityRows = uniqueRisks
+    .filter((r) => r.isPriority)
+    .map((r) => {
+      const effS1 = resolveEffectiveRiskGrading(r, 'S1');
+      const effS2 = resolveEffectiveRiskGrading(r, 'S2');
+      const effAll = resolveEffectiveRiskGrading(r, 'ALL');
+      const evalAll = resolveActiveEvaluation(r, 'ALL');
+      return {
+        ID: r.id,
+        Tahun: r.year,
+        'Risk Code (MHG)': r.riskCodeMhg,
+        'Risk Code Unit': r.riskCodeUnit,
+        'Risk Owner Utama': r.ownerPrimary,
+        'Risk Category': r.category,
+        'Risk Description': toDisplayPlainText(r.description),
+        'Grading S1': effS1.isNa ? 'N/A' : effS1.grading,
+        'Grading S2': effS2.isNa ? 'Belum Dievaluasi' : effS2.grading,
+        'Grading Aktif': effAll.isNa ? 'N/A' : effAll.grading,
+        'Status Aktif': evalAll.isNa ? 'N/A' : evalAll.status,
+        'Due Date': r.dueDate || '',
+        'Updated At': r.updatedAt,
+      };
+    });
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      priorityRows.length > 0 ? priorityRows : [{ Info: 'Belum ada risiko prioritas (Priority Risk).' }]
+    ),
+    'Risk_Priority'
+  );
+
+  // Sheet 4: Rekap_Kategori (8 Risk Category MHKN — All, S1, S2, Carry Forward, New Risk S2)
   const catRows = RISK_CATEGORIES.map((cat, idx) => {
-    const sub = risks.filter((r) => r.category === cat.name);
-    let high = 0;
-    let moderate = 0;
-    let low = 0;
-    let priority = 0;
+    const sub = uniqueRisks.filter((r) => r.category === cat.name);
+    let high = 0, moderate = 0, low = 0;
+    let s1High = 0, s1Moderate = 0, s1Low = 0;
+    let s2High = 0, s2Moderate = 0, s2Low = 0;
+    let carryForward = 0, newRiskS2 = 0, priority = 0;
+
     for (const r of sub) {
-      const g = getRiskGrading(calculateScore(r.severity, r.likelihood));
-      if (g === 'HIGH') high++;
-      else if (g === 'MODERATE') moderate++;
-      else low++;
+      const effAll = resolveEffectiveRiskGrading(r, 'ALL');
+      if (!effAll.isNa) {
+        if (effAll.grading === 'HIGH') high++;
+        else if (effAll.grading === 'MODERATE') moderate++;
+        else low++;
+      }
+      if (isVisibleInSemester(r, 'S1')) {
+        const eff1 = resolveEffectiveRiskGrading(r, 'S1');
+        if (!eff1.isNa) {
+          if (eff1.grading === 'HIGH') s1High++;
+          else if (eff1.grading === 'MODERATE') s1Moderate++;
+          else s1Low++;
+        }
+      }
+      if (isVisibleInSemester(r, 'S2')) {
+        const eff2 = resolveEffectiveRiskGrading(r, 'S2');
+        if (!eff2.isNa) {
+          if (eff2.grading === 'HIGH') s2High++;
+          else if (eff2.grading === 'MODERATE') s2Moderate++;
+          else s2Low++;
+        }
+      }
+      const rel = getSemesterRelation(r);
+      if (rel === 'continuing') carryForward++;
+      if (rel === 'new_s2') newRiskS2++;
       if (r.isPriority) priority++;
     }
     return {
@@ -303,15 +415,171 @@ export function exportMasterRiskWorkbook(
       'Kode Unit': cat.unitCode,
       'Nama Risk Category': cat.name,
       'Total Risiko': sub.length,
-      'High (12-25)': high,
-      'Moderate (5-11)': moderate,
-      'Low (1-4)': low,
+      'High (All)': high,
+      'Moderate (All)': moderate,
+      'Low (All)': low,
+      'S1 High': s1High,
+      'S1 Moderate': s1Moderate,
+      'S1 Low': s1Low,
+      'S2 High': s2High,
+      'S2 Moderate': s2Moderate,
+      'S2 Low': s2Low,
+      'Carry Forward': carryForward,
+      'New Risk S2': newRiskS2,
       'Priority Risk': priority,
     };
   });
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(catRows), 'Rekap_Kategori');
 
-  // Sheet 3: Master_Unit_MHKN
+  // Sheet 5: Consolidated_Unit
+  const consolidatedUnitRows = units.map((u) => {
+    const unitRisks = uniqueRisks.filter((r) => isSameUnitName(r.ownerPrimary, u.name));
+    let high = 0, moderate = 0, low = 0;
+    let s1Total = 0, s2Total = 0, carryForward = 0, newRiskS2 = 0;
+    let done = 0, onProgress = 0, notYet = 0, closed = 0, belum = 0;
+
+    for (const r of unitRisks) {
+      const effAll = resolveEffectiveRiskGrading(r, 'ALL');
+      if (!effAll.isNa) {
+        if (effAll.grading === 'HIGH') high++;
+        else if (effAll.grading === 'MODERATE') moderate++;
+        else low++;
+      }
+      if (isVisibleInSemester(r, 'S1')) s1Total++;
+      if (isVisibleInSemester(r, 'S2')) s2Total++;
+      const rel = getSemesterRelation(r);
+      if (rel === 'continuing') carryForward++;
+      if (rel === 'new_s2') newRiskS2++;
+
+      const evalAll = resolveActiveEvaluation(r, 'ALL');
+      if (!evalAll.isNa) {
+        if (evalAll.status === 'Done') done++;
+        else if (evalAll.status === 'On Progress') onProgress++;
+        else if (evalAll.status === 'Not Yet') notYet++;
+        else if (evalAll.status === 'Closed') closed++;
+        else belum++;
+      }
+    }
+
+    return {
+      'Unit ID': u.id,
+      'Kode Unit': u.code,
+      'Nama Unit': u.name,
+      'Total Risiko': unitRisks.length,
+      'High (All)': high,
+      'Moderate (All)': moderate,
+      'Low (All)': low,
+      'S1 Total': s1Total,
+      'S2 Total': s2Total,
+      'Carry Forward': carryForward,
+      'New Risk S2': newRiskS2,
+      Done: done,
+      'On Progress': onProgress,
+      'Not Yet': notYet,
+      Closed: closed,
+      'Belum Dievaluasi': belum,
+    };
+  });
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(consolidatedUnitRows),
+    'Consolidated_Unit'
+  );
+
+  // Sheet 6: Evaluasi_Semester (Semester 1 & Semester 2 log terstruktur)
+  const evaluationRows: Array<Record<string, string | number>> = [];
+  for (const r of uniqueRisks) {
+    const inherent = getInherentScore(r);
+    const inherentGrading = inherent !== null ? getRiskGrading(inherent) : 'N/A';
+    const isNewS2 = isNewSemester2Risk(r);
+    const mitigationText = toDisplayPlainText(r.mitigationPlan);
+
+    if (!isNewS2) {
+      const res1 = getResidualScore(r.semester1);
+      const rpn1 = calculateRpnPercentage(inherent, res1);
+      evaluationRows.push({
+        'Eval Key': `${r.id}__S1`,
+        'Risk ID': r.id,
+        Tahun: r.year,
+        Semester: 'Semester 1',
+        'Risk Code (MHG)': r.riskCodeMhg,
+        'Risk Code Unit': r.riskCodeUnit,
+        'Risk Owner Utama': r.ownerPrimary,
+        'Risk Category': r.category,
+        'Grading Sebelum': inherentGrading,
+        'Skor Residual': res1 ?? '',
+        'Grading Sesudah': res1 !== null ? getRiskGrading(res1) : 'Belum Dievaluasi',
+        'RPN (%)': rpn1 !== null ? `${rpn1}%` : '',
+        'Status Evaluasi': r.semester1.status,
+        'Catatan Evaluasi': r.semester1.notes || '',
+        'Mitigation Plan': mitigationText,
+        'Updated At': r.updatedAt,
+      });
+    }
+
+    const res1 = isNewS2 ? null : getResidualScore(r.semester1);
+    const baselineS2 = isNewS2
+      ? 'New Risk S2'
+      : res1 !== null
+      ? getRiskGrading(res1)
+      : inherentGrading;
+    const res2 = getResidualScore(r.semester2);
+    const rpn2 = calculateRpnPercentage(inherent, res2);
+    evaluationRows.push({
+      'Eval Key': `${r.id}__S2`,
+      'Risk ID': r.id,
+      Tahun: r.year,
+      Semester: 'Semester 2',
+      'Risk Code (MHG)': r.riskCodeMhg,
+      'Risk Code Unit': r.riskCodeUnit,
+      'Risk Owner Utama': r.ownerPrimary,
+      'Risk Category': r.category,
+      'Grading Sebelum': baselineS2,
+      'Skor Residual': res2 ?? '',
+      'Grading Sesudah': res2 !== null ? getRiskGrading(res2) : 'Belum Dievaluasi',
+      'RPN (%)': rpn2 !== null ? `${rpn2}%` : '',
+      'Status Evaluasi': r.semester2.status,
+      'Catatan Evaluasi': r.semester2.notes || '',
+      'Mitigation Plan': mitigationText,
+      'Updated At': r.updatedAt,
+    });
+  }
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      evaluationRows.length > 0 ? evaluationRows : [{ Info: 'Belum ada data evaluasi semester.' }]
+    ),
+    'Evaluasi_Semester'
+  );
+
+  // Sheet 7: Laporan_Riwayat_Audit
+  const auditRows = auditLogs.map((log) => ({
+    'Log ID': log.id,
+    'Waktu (ISO)': log.createdAt,
+    Tahun: log.year,
+    Aksi: log.action,
+    Semester: log.semester || '-',
+    'Risk Code (MHG)': log.riskCodeMhg,
+    'Risk Code Unit': log.riskCodeUnit,
+    'Unit Kerja': log.ownerPrimary,
+    Kategori: log.category,
+    'Grading Sebelum': log.beforeGrading || '-',
+    'Grading Sesudah': log.afterGrading || '-',
+    'Status Sebelum': log.beforeStatus || '-',
+    'Status Sesudah': log.afterStatus || '-',
+    'Ringkasan Perubahan': log.summary,
+    Pelaku: log.actorName,
+    Peran: log.actorRole === 'admin_qr' ? 'Admin QR' : 'Unit',
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.json_to_sheet(
+      auditRows.length > 0 ? auditRows : [{ Info: 'Belum ada riwayat perubahan (audit log).' }]
+    ),
+    'Laporan_Riwayat_Audit'
+  );
+
+  // Sheet 8: Master_Unit_MHKN
   const unitRows = units.map((u) => ({
     'Unit ID': u.id,
     Urutan: u.order,
@@ -319,11 +587,11 @@ export function exportMasterRiskWorkbook(
     'Nama Unit': u.name,
     'Status Unit': u.isDefault ? 'Resmi MHKN (32 Unit)' : 'Tambahan',
     Aktif: u.active ? 'Aktif' : 'Nonaktif',
-    'Jumlah Risiko': risks.filter((r) => isSameUnitName(r.ownerPrimary, u.name)).length,
+    'Jumlah Risiko': uniqueRisks.filter((r) => isSameUnitName(r.ownerPrimary, u.name)).length,
   }));
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(unitRows), 'Master_Unit_MHKN');
 
-  // Sheet 4: Daftar_Akun (Tanpa Password)
+  // Sheet 9: Daftar_Akun (Tanpa Password)
   const accRows = accounts.map((a) => ({
     UID: a.uid,
     'Nama Pengguna': a.name,
@@ -346,19 +614,19 @@ export function exportMasterRiskWorkbook(
     'Daftar_Akun'
   );
 
-  // Sheet 5: Sync_Log & Panduan
+  // Sheet 10: Panduan_Connect_GAS
   const guideRows = [
-    { Langkah: 1, Instruksi: 'Unggah file Excel Master ini ke Google Drive lalu klik kanan -> Buka dengan Google Sheets.' },
+    { Langkah: 1, Instruksi: 'Unggah file Excel Master (10 Sheet) ini ke Google Drive lalu klik kanan -> Buka dengan Google Sheets.' },
     { Langkah: 2, Instruksi: 'Di Google Sheets, buka menu Extensions -> Apps Script.' },
-    { Langkah: 3, Instruksi: 'Salin kode Code.gs dari menu Sinkronisasi Database lalu tempel ke file Code.gs di Apps Script.' },
+    { Langkah: 3, Instruksi: 'Salin kode Code.gs terbaru dari menu Sinkronisasi Database lalu tempel ke file Code.gs di Apps Script.' },
     { Langkah: 4, Instruksi: 'Buat file HTML baru bernama Index (Index.html) lalu tempel kode Index.html dari aplikasi.' },
     { Langkah: 5, Instruksi: 'Klik Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone).' },
-    { Langkah: 6, Instruksi: 'Salin URL Web App (/exec) dan simpan di menu Sinkronisasi Database Risk Register MHKN.' },
+    { Langkah: 6, Instruksi: 'Salin URL Web App (/exec) dan simpan di menu Sinkronisasi Database. Saat sinkron, 6 subfolder arsip Drive otomatis terbentuk.' },
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(guideRows), 'Panduan_Connect_GAS');
 
   const dateStamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `Master_Risk_Register_MHKN_Connect_Sheets_${dateStamp}.xlsx`);
+  XLSX.writeFile(wb, `Master_Risk_Register_MHKN_10Sheet_${dateStamp}.xlsx`);
 }
 
 /**

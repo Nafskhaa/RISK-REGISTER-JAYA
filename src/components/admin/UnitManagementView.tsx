@@ -230,22 +230,23 @@ export const UnitManagementView: React.FC<UnitManagementViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-mhkn-page-banner p-5 text-white shadow-[0_12px_32px_rgba(7,56,130,0.2)] border border-[#38BDF8]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-lg font-bold text-slate-900">
+          <h1 className="text-lg font-bold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)]">
             Manajemen Master Data Unit Kerja ({stats.total} Unit)
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+          <p className="text-xs text-sky-100/95 mt-0.5 leading-relaxed">
             Satu sumber resmi Master Data Unit yang otomatis terhubung ke Manajemen Akun, formulir
             Risk Register, Risk Owner Tambahan, Dashboard, dan Laporan.{' '}
-            <strong>Unit 29 (QR)</strong> merupakan akun <strong>ADMIN QR (All Access)</strong>.
+            <strong className="text-white font-semibold">Unit 29 (QR)</strong> merupakan akun{' '}
+            <strong className="text-white font-semibold">ADMIN QR (All Access)</strong>.
           </p>
         </div>
 
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-mayapada-btn px-4 py-2.5 text-xs font-semibold text-white shadow-sm whitespace-nowrap self-start sm:self-auto"
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#008A48] to-[#00A658] hover:from-[#00783E] hover:to-[#00934D] border border-white/40 px-4 py-2.5 text-xs font-bold text-white shadow-[0_6px_16px_rgba(4,24,60,0.28)] hover:-translate-y-0.5 transition-all whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="h-4 w-4" />
           <span>Tambah Unit</span>
