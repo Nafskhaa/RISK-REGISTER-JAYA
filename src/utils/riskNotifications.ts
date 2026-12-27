@@ -9,6 +9,7 @@ import {
   hasEvalScores,
   isEvaluated,
   isNewSemester2Risk,
+  isValidCalendarIsoDate,
   isVisibleInSemester,
   resolveActiveEvaluation,
   resolveEffectiveRiskGrading,
@@ -61,7 +62,7 @@ const GRADING_RANK: Record<RiskGrading, number> = {
 };
 
 function isValidIsoDate(val?: string | null): val is string {
-  return typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+  return isValidCalendarIsoDate(val);
 }
 
 function diffIsoDays(targetIso: string, baseIso: string): number {

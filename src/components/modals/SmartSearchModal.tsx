@@ -99,7 +99,7 @@ export const SmartSearchModal: React.FC<SmartSearchModalProps> = ({
               onChange={(e) => setSearchAllYears(e.target.checked)}
               className="h-3.5 w-3.5 rounded border-slate-300 text-[#00529B]"
             />
-            <span>Cari di semua tahun (2026+)</span>
+            <span>Cari di semua tahun (2027+)</span>
           </label>
           <span className="tabular-nums text-slate-500">{results.length} hasil</span>
         </div>

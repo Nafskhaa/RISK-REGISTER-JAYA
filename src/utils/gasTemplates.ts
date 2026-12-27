@@ -845,7 +845,7 @@ function doPost(e) {
     // 1. Risks_Master (deduplicated by Risk ID)
     const riskMatrix = risks.map(function (r) {
       return [
-        r.id || '', r.year || 2026, r.relation || 'Berlanjut (S1 → S2)',
+        r.id || '', r.year || 2027, r.relation || 'Berlanjut (S1 → S2)',
         r.riskCodeMhg || '', r.riskCodeUnit || '', r.category || '',
         r.description || '', r.impactDescription || '', r.reporter || '',
         r.ownerPrimary || '', r.ownerAdditional || '-',
@@ -863,7 +863,7 @@ function doPost(e) {
     // 2. Risk_Per_Unit
     const perUnitMatrix = perUnit.map(function (r) {
       return [
-        r.id || '', r.year || 2026, r.ownerPrimary || '', r.riskCodeUnit || '',
+        r.id || '', r.year || 2027, r.ownerPrimary || '', r.riskCodeUnit || '',
         r.riskCodeMhg || '', r.category || '', r.description || '',
         r.inherent || '', r.gradingAwal || '', r.mitigationPlan || '',
         r.dueDate || '', r.isPriority || 'TIDAK', r.gradingS1 || '', r.statusS1 || '',
@@ -875,7 +875,7 @@ function doPost(e) {
     // 3. Risk_Priority
     const priorityMatrix = priorityRisks.map(function (r) {
       return [
-        r.id || '', r.year || 2026, r.riskCodeMhg || '', r.riskCodeUnit || '',
+        r.id || '', r.year || 2027, r.riskCodeMhg || '', r.riskCodeUnit || '',
         r.ownerPrimary || '', r.category || '', r.description || '',
         r.gradingS1 || '', r.gradingS2 || '', r.gradingActive || '',
         r.statusActive || '', r.dueDate || '', r.updatedAt || ''
@@ -909,7 +909,7 @@ function doPost(e) {
     // 6. Evaluasi_Semester
     const evalMatrix = evaluations.map(function (ev) {
       return [
-        ev.evalKey || '', ev.riskId || '', ev.year || 2026, ev.semester || '',
+        ev.evalKey || '', ev.riskId || '', ev.year || 2027, ev.semester || '',
         ev.riskCodeMhg || '', ev.riskCodeUnit || '', ev.ownerPrimary || '',
         ev.category || '', ev.beforeGrading || '', ev.residualScore || '',
         ev.afterGrading || '', ev.rpn !== '' ? ev.rpn + '%' : '',
@@ -922,7 +922,7 @@ function doPost(e) {
     // 7. Laporan_Riwayat_Audit
     const auditMatrix = auditLogs.map(function (l) {
       return [
-        l.id || '', l.createdAt || '', l.year || 2026, l.action || '', l.semester || 'ALL',
+        l.id || '', l.createdAt || '', l.year || 2027, l.action || '', l.semester || 'ALL',
         l.riskCodeMhg || '', l.riskCodeUnit || '', l.ownerPrimary || '', l.category || '',
         l.beforeGrading || '-', l.afterGrading || '-', l.beforeStatus || '-',
         l.afterStatus || '-', l.summary || '', l.actorName || '', l.actorRole || ''
@@ -1147,7 +1147,7 @@ function pullAllDatabaseData_() {
     values.forEach(function (row) {
       records.push({
         id: row[0],
-        year: Number(row[1]) || 2026,
+        year: Number(row[1]) || 2027,
         relation: row[2],
         riskCodeMhg: row[3],
         riskCodeUnit: row[4],
@@ -1308,7 +1308,7 @@ export function generateGasIndexHtml(): string {
     <section class="hero">
       <div>
         <div class="badge">Mayapada Hospital Kuningan · Google Sheets &amp; Drive Sync v2.0</div>
-        <h1>Database Risk Register MHKN (2026+)</h1>
+        <h1>Database Risk Register MHKN (2027+)</h1>
         <p>Endpoint Google Apps Script aktif dengan 10 sheet terstruktur (Master MHG, Per Unit, Priority, Consolidated Kategori/Unit, Evaluasi Semester, Audit Trail, Master Unit, Daftar Akun, Sync Log) serta 6 folder arsip Google Drive.</p>
       </div>
       <div>

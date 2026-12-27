@@ -13,6 +13,8 @@ import {
   DEFAULT_SYNC_CONFIG,
   DatabaseSyncConfig,
   HospitalUnit,
+  MAX_RISK_YEAR,
+  MIN_RISK_YEAR,
   NavigationPage,
   PreviewLogRecord,
   PreviewTarget,
@@ -26,6 +28,7 @@ import {
   formatTrialDateId,
   getAccountTrialStatus,
   getAvailableRiskYears,
+  getDefaultSelectedRiskYear,
   getInherentScore,
   getResidualScore,
   getRiskActiveSemesters,
@@ -118,14 +121,20 @@ export default function App() {
   const [previewSimulationMode, setPreviewSimulationMode] = useState(false);
 
   // Navigation & Filter state
-  const [selectedYear, setSelectedYear] = useState<RiskYear>(2026);
+  const [selectedYear, setSelectedYear] = useState<RiskYear>(() => getDefaultSelectedRiskYear());
   const [extraYears, setExtraYears] = useState<number[]>(() => {
     try {
       const raw = window.localStorage.getItem(EXTRA_YEARS_STORAGE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
-        ? parsed.filter((y): y is number => typeof y === 'number' && Number.isInteger(y) && y >= 2026)
+        ? parsed.filter(
+            (y): y is number =>
+              typeof y === 'number' &&
+              Number.isInteger(y) &&
+              y >= MIN_RISK_YEAR &&
+              y <= MAX_RISK_YEAR
+          )
         : [];
     } catch {
       return [];
@@ -432,7 +441,7 @@ export default function App() {
   );
 
   const handleAddYear = (year: number) => {
-    if (!Number.isInteger(year) || year < 2026 || year > 2099) return;
+    if (!Number.isInteger(year) || year < MIN_RISK_YEAR || year > MAX_RISK_YEAR) return;
     setExtraYears((prev) => {
       if (prev.includes(year)) return prev;
       const next = [...prev, year].sort((a, b) => a - b);
@@ -1008,9 +1017,9 @@ export default function App() {
     try {
       const inserted = await seedInitialRisksExplicit(authUser.uid, units);
       if (inserted > 0) {
-        showToast(`${inserted} data contoh Risk Register 2026–2027 berhasil dimuat ke Firestore.`);
+        showToast(`${inserted} data contoh Risk Register 2027–2028 berhasil dimuat ke Firestore.`);
       } else {
-        showToast('Seluruh data contoh Risk Register 2026–2027 sudah tersedia di Firestore.');
+        showToast('Seluruh data contoh Risk Register 2027–2028 sudah tersedia di Firestore.');
       }
     } catch (err) {
       showToast(formatFriendlyError(err));

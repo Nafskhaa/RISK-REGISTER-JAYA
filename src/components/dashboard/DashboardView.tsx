@@ -40,6 +40,7 @@ import {
   DUE_MONTHS,
   EvaluationStatus,
   HospitalUnit,
+  MIN_RISK_YEAR,
   MatrixLegendLevel,
   NavigationPage,
   RISK_CATEGORIES,
@@ -560,8 +561,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, [dashboardRisks, semesterFilter]);
 
   const yearTrend = useMemo(() => {
-    const baseYear = selectedYear <= 2027 ? 2026 : selectedYear - 1;
-    const compareYear = selectedYear <= 2027 ? 2027 : selectedYear;
+    const baseYear = selectedYear <= MIN_RISK_YEAR ? MIN_RISK_YEAR : selectedYear - 1;
+    const compareYear = selectedYear <= MIN_RISK_YEAR ? MIN_RISK_YEAR + 1 : selectedYear;
     const baseKey = String(baseYear);
     const compareKey = String(compareYear);
 
@@ -844,7 +845,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Database Risk Register Belum Memiliki Data Risiko
             </h2>
             <p className="text-xs text-slate-600 max-w-2xl">
-              Anda dapat langsung menambahkan risiko baru melalui tombol <strong>Tambah Risiko</strong> atau memuat data awal contoh periode 2026–2027 ke Firestore.
+              Anda dapat langsung menambahkan risiko baru melalui tombol <strong>Tambah Risiko</strong> atau memuat data awal contoh periode 2027–2028 ke Firestore.
             </p>
           </div>
           <button
@@ -858,7 +859,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
               <Database className="h-4 w-4" />
             )}
-            <span>{seedingSample ? 'Memuat Data...' : 'Muat Data Contoh 2026–2027'}</span>
+            <span>{seedingSample ? 'Memuat Data...' : 'Muat Data Contoh 2027–2028'}</span>
           </button>
         </section>
       )}

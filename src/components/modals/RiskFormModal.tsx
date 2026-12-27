@@ -7,6 +7,9 @@ import {
   DUE_MONTHS,
   EvaluationStatus,
   HospitalUnit,
+  MAX_RISK_YEAR,
+  MIN_DUE_DATE_ISO,
+  MIN_RISK_YEAR,
   RISK_CATEGORIES,
   RiskActiveSemesters,
   RiskCategoryName,
@@ -17,13 +20,16 @@ import {
   calculateScore,
   deriveEvaluationStatusFromGrading,
   generateNextRiskCodes,
+  getIsoDateYear,
   getRiskActiveSemesters,
   getRiskGrading,
   getRiskOriginSemester,
   isSameUnitName,
+  isValidCalendarIsoDate,
   monthFromIsoDate,
   normalizeDueMonthName,
   parseOwnerAdditionalUnits,
+  shiftIsoDateToYear,
 } from '../../types/risk';
 import { SaveRiskInput, previewAtomicRiskCodes } from '../../services/firestoreService';
 import { GradingBadge } from '../ui/RiskBadges';
@@ -187,7 +193,9 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 
   const fallbackUnitName = selectableUnits[0]?.name ?? activeMasterUnits[0]?.name ?? units[0]?.name ?? 'IT';
 
-  const [year, setYear] = useState<RiskYear>(defaultYear);
+  const [year, setYear] = useState<RiskYear>(
+    defaultYear >= MIN_RISK_YEAR ? defaultYear : MIN_RISK_YEAR
+  );
   const [ownerPrimary, setOwnerPrimary] = useState<string>(
     lockedUnitName ?? (defaultUnit !== 'ALL' ? defaultUnit : fallbackUnitName)
   );
@@ -303,8 +311,12 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
         user.role === 'admin_qr'
           ? resolveAutoReporterForAdmin(initialOwner, user, accounts, masterList)
           : user.name || '';
+      const safeDefaultYear =
+        defaultYear >= MIN_RISK_YEAR && defaultYear <= MAX_RISK_YEAR
+          ? defaultYear
+          : MIN_RISK_YEAR;
       reporterManuallyEditedRef.current = false;
-      setYear(defaultYear);
+      setYear(safeDefaultYear);
       setOwnerPrimary(initialOwner);
       setAdditionalNotApplicable(false);
       setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
@@ -315,7 +327,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setSeverity(3);
       setLikelihood(2);
       setMitigationText('');
-      setDueDate(nextOrigin === 'S2' ? `${defaultYear}-12-15` : `${defaultYear}-06-30`);
+      setDueDate(nextOrigin === 'S2' ? `${safeDefaultYear}-12-15` : `${safeDefaultYear}-06-30`);
       setDueDateMonth(nextOrigin === 'S2' ? 'Desember' : 'Juni');
       setIsPriority(defaultPriority);
       setOriginSemester(nextOrigin);
@@ -438,8 +450,10 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 
   const handleDueDateChange = (val: string) => {
     setDueDate(val);
-    const derived = monthFromIsoDate(val);
-    if (derived) setDueDateMonth(derived);
+    if (isValidCalendarIsoDate(val)) {
+      const derived = monthFromIsoDate(val);
+      if (derived) setDueDateMonth(derived);
+    }
   };
 
   const handlePeriodSelection = (mode: 'BOTH' | 'S1_ONLY' | 'S2_ONLY') => {
@@ -481,8 +495,10 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     setFormError('');
     const nextErrors: Record<string, string> = {};
 
-    if (!year || year < 2026) {
-      nextErrors.year = 'Pilih tahun yang valid (mulai 2026).';
+    const minAllowedYear =
+      isEdit && editingRisk && editingRisk.year < MIN_RISK_YEAR ? 2026 : MIN_RISK_YEAR;
+    if (!year || year < minAllowedYear || year > MAX_RISK_YEAR) {
+      nextErrors.year = `Pilih tahun yang valid (mulai ${MIN_RISK_YEAR}).`;
     }
     if (!ownerPrimary.trim()) {
       nextErrors.ownerPrimary = 'Risk Owner Utama wajib dipilih.';
@@ -524,8 +540,19 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       nextErrors.ownerAdditional =
         'Pilih minimal 1 unit Risk Owner Tambahan atau aktifkan "Tidak Berlaku".';
     }
-    if (!dueDate.trim()) {
+    const trimmedDueDate = dueDate.trim();
+    if (!trimmedDueDate) {
       nextErrors.dueDate = 'Due Date wajib diisi.';
+    } else if (!isValidCalendarIsoDate(trimmedDueDate)) {
+      nextErrors.dueDate =
+        'Tanggal Due Date tidak valid sesuai kalender (periksa jumlah hari setiap bulan & tahun kabisat).';
+    } else {
+      const dueDateYear = getIsoDateYear(trimmedDueDate);
+      const minDueYear =
+        isEdit && editingRisk && editingRisk.year < MIN_RISK_YEAR ? 2026 : MIN_RISK_YEAR;
+      if (dueDateYear === null || dueDateYear < minDueYear || dueDateYear > MAX_RISK_YEAR) {
+        nextErrors.dueDate = `Tanggal Due Date harus dimulai dari tahun ${MIN_RISK_YEAR} dan seterusnya.`;
+      }
     }
     if (!dueDateMonth.trim()) {
       nextErrors.dueDateMonth = 'Due Date Month wajib dipilih.';
@@ -876,14 +903,24 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                 value={year}
                 disabled={isEdit}
                 onChange={(e) => {
-                  setYear(Number(e.target.value) as RiskYear);
+                  const nextYear = Number(e.target.value) as RiskYear;
+                  setYear(nextYear);
                   clearFieldError('year');
+                  if (!isEdit) {
+                    const fallbackMd = originSemester === 'S2' ? '12-15' : '06-30';
+                    const syncedDueDate = shiftIsoDateToYear(dueDate, nextYear, fallbackMd);
+                    setDueDate(syncedDueDate);
+                    const derivedMonth = monthFromIsoDate(syncedDueDate);
+                    if (derivedMonth) setDueDateMonth(derivedMonth);
+                    clearFieldError('dueDate');
+                  }
                 }}
                 className={`w-full rounded-xl border bg-white px-3 py-2 text-xs font-medium text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none ${
                   fieldErrors.year ? 'border-red-400' : 'border-slate-300'
                 }`}
               >
                 {Array.from(new Set([...availableYears, year]))
+                  .filter((y) => isEdit || y >= MIN_RISK_YEAR)
                   .sort((a, b) => a - b)
                   .map((y) => (
                     <option key={y} value={y}>
@@ -1053,6 +1090,8 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
               <input
                 type="date"
                 value={dueDate}
+                min={isEdit && year < MIN_RISK_YEAR ? '2026-01-01' : MIN_DUE_DATE_ISO}
+                max={`${MAX_RISK_YEAR}-12-31`}
                 onChange={(e) => {
                   handleDueDateChange(e.target.value);
                   clearFieldError('dueDate');

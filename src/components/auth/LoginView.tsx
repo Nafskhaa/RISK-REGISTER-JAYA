@@ -142,7 +142,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <p className="text-xs xl:text-[13px] text-slate-600 leading-relaxed">
                 Platform resmi Departemen Quality &amp; Risk (QR) Mayapada Hospital Kuningan
                 untuk pencatatan risiko, penilaian Inherent &amp; Residual, evaluasi semester,
-                serta pelaporan terstandar periode 2026–2027.
+                serta pelaporan terstandar mulai periode 2027 dan seterusnya.
               </p>
             </div>
           </div>

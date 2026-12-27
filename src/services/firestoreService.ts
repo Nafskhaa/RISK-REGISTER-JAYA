@@ -45,6 +45,8 @@ import {
   DatabaseSyncConfig,
   EvaluationStatus,
   HospitalUnit,
+  MAX_RISK_YEAR,
+  MIN_RISK_YEAR,
   PreviewLogRecord,
   PreviewTarget,
   RISK_CATEGORIES,
@@ -65,12 +67,14 @@ import {
   findSmallestAvailableSeq,
   getCanonicalUnitName,
   getCategoryDef,
+  getIsoDateYear,
   getMaxSeqOrZero,
   getMhgCounterId,
   getTodayWibIsoDate,
   getUnitByName,
   getUnitCounterId,
   isSameUnitName,
+  isValidCalendarIsoDate,
   isoDateToTrialEndUtc,
   monthFromIsoDate,
   normalizeDueMonthName,
@@ -147,7 +151,10 @@ function mapRiskDoc(id: string, data: Record<string, unknown>): RiskItem {
   const s1 = (data.semester1 as Partial<SemesterEvaluation> | undefined) ?? {};
   const s2 = (data.semester2 as Partial<SemesterEvaluation> | undefined) ?? {};
   const rawYear = Number(data.year);
-  const year = Number.isInteger(rawYear) && rawYear >= 2026 && rawYear <= 2100 ? rawYear : 2026;
+  const year =
+    Number.isInteger(rawYear) && rawYear >= 2026 && rawYear <= MAX_RISK_YEAR
+      ? rawYear
+      : MIN_RISK_YEAR;
   return {
     id,
     year,
@@ -817,7 +824,7 @@ export async function ensureDefaultUnitsInitialized(adminUid: string): Promise<v
 }
 
 /**
- * Explicit Admin QR one-time action to load initial 2026 & 2027 Risk Register data
+ * Explicit Admin QR one-time action to load initial 2027 & 2028 Risk Register data
  * and synchronize atomic risk_counters so subsequent auto-codes continue seamlessly.
  */
 export async function seedInitialRisksExplicit(
@@ -2429,8 +2436,8 @@ export async function createRiskAtomic(
   }
 
   const safeYear = Math.round(Number(input.year));
-  if (!Number.isInteger(safeYear) || safeYear < 2026 || safeYear > 2100) {
-    throw new Error('Tahun risiko tidak valid (minimal 2026).');
+  if (!Number.isInteger(safeYear) || safeYear < MIN_RISK_YEAR || safeYear > MAX_RISK_YEAR) {
+    throw new Error(`Tahun risiko tidak valid (minimal ${MIN_RISK_YEAR}).`);
   }
   const effectiveActorUid = auth.currentUser?.uid || user.uid;
 
@@ -2458,10 +2465,18 @@ export async function createRiskAtomic(
   if (cleanImpacts.length === 0) throw new Error('Isi minimal 1 dampak risiko.');
   if (cleanMitigations.length === 0) throw new Error('Isi minimal 1 langkah mitigasi.');
   if (!input.ownerAdditional.trim()) throw new Error('Risk Owner Tambahan wajib diisi (isi "Tidak Berlaku" jika tidak ada).');
-  if (!input.dueDate.trim()) throw new Error('Due Date wajib dipilih.');
+  const trimmedDueDate = input.dueDate.trim();
+  if (!trimmedDueDate) throw new Error('Due Date wajib dipilih.');
+  if (!isValidCalendarIsoDate(trimmedDueDate)) {
+    throw new Error('Format atau tanggal Due Date tidak valid sesuai kalender.');
+  }
+  const dueDateYear = getIsoDateYear(trimmedDueDate);
+  if (dueDateYear === null || dueDateYear < MIN_RISK_YEAR || dueDateYear > MAX_RISK_YEAR) {
+    throw new Error(`Tanggal Due Date harus dimulai dari tahun ${MIN_RISK_YEAR} dan seterusnya.`);
+  }
 
   const resolvedMonth =
-    normalizeDueMonthName(input.dueDateMonth) || monthFromIsoDate(input.dueDate) || 'Juni';
+    normalizeDueMonthName(input.dueDateMonth) || monthFromIsoDate(trimmedDueDate) || 'Juni';
   const originSemester: RiskOriginSemester = input.originSemester === 'S2' ? 'S2' : 'S1';
   const activeSemesters: RiskActiveSemesters =
     originSemester === 'S2'
@@ -2983,6 +2998,11 @@ export async function updateRiskDetails(
     .filter((s) => s.trim().length > 0)
     .slice(0, 30);
 
+  const trimmedDueDate = input.dueDate.trim();
+  if (trimmedDueDate && !isValidCalendarIsoDate(trimmedDueDate)) {
+    throw new Error('Format atau tanggal Due Date tidak valid sesuai kalender.');
+  }
+
   const patch: Record<string, unknown> = {
     description: input.description.replace(/\s+$/g, '').slice(0, 2500),
     impactDescription: cleanImpacts,
@@ -3294,9 +3314,9 @@ export async function recordRiskAuditLog(
       id: logId,
       riskId: String(entry.riskId || 'unknown').slice(0, 128),
       year:
-        Number.isInteger(entry.year) && entry.year >= 2026 && entry.year <= 2100
+        Number.isInteger(entry.year) && entry.year >= 2026 && entry.year <= MAX_RISK_YEAR
           ? entry.year
-          : 2026,
+          : MIN_RISK_YEAR,
       riskCodeMhg: String(entry.riskCodeMhg || '-').slice(0, 40),
       riskCodeUnit: String(entry.riskCodeUnit || '-').slice(0, 40),
       category: entry.category,
@@ -3332,7 +3352,7 @@ export function subscribeRiskAuditLogs(
       return {
         id: d.id,
         riskId: String(data.riskId ?? ''),
-        year: Number(data.year) || 2026,
+        year: Number(data.year) || MIN_RISK_YEAR,
         riskCodeMhg: String(data.riskCodeMhg ?? ''),
         riskCodeUnit: String(data.riskCodeUnit ?? ''),
         category: String(data.category ?? 'Operational') as RiskCategoryName,

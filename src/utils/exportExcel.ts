@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
   HospitalUnit,
+  MAX_RISK_YEAR,
   MIN_RISK_YEAR,
   RISK_CATEGORIES,
   RiskAuditLogRecord,
@@ -11,12 +12,15 @@ import {
   calculateRpnPercentage,
   formatOwnerAdditionalUnitsOnly,
   getInherentScore,
+  getIsoDateYear,
   getResidualScore,
   getRiskGrading,
   getSemesterRelation,
   isNewSemester2Risk,
   isSameUnitName,
+  isValidCalendarIsoDate,
   isVisibleInSemester,
+  monthFromIsoDate,
   normalizeDueMonthName,
   resolveActiveEvaluation,
   resolveEffectiveRiskGrading,
@@ -298,7 +302,7 @@ export function exportMasterRiskWorkbook(
   XLSX.utils.book_append_sheet(
     wb,
     XLSX.utils.json_to_sheet(
-      riskRows.length > 0 ? riskRows : [{ ID: '', Tahun: 2026, 'Risk Category': 'Operational' }]
+      riskRows.length > 0 ? riskRows : [{ ID: '', Tahun: MIN_RISK_YEAR, 'Risk Category': 'Operational' }]
     ),
     'Risks_Master'
   );
@@ -669,7 +673,9 @@ export async function parseImportedRisksFile(
 
     const rawYear = Number.parseInt(getCol('Tahun', 'Year', 'year'), 10);
     const year: RiskYear =
-      !Number.isNaN(rawYear) && rawYear >= MIN_RISK_YEAR && rawYear <= 2100 ? rawYear : 2026;
+      !Number.isNaN(rawYear) && rawYear >= MIN_RISK_YEAR && rawYear <= MAX_RISK_YEAR
+        ? rawYear
+        : MIN_RISK_YEAR;
 
     const rawCat = getCol('Risk Category', 'RISK CATEGORY', 'Kategori', 'category');
     const matchedCat =
@@ -715,9 +721,18 @@ export async function parseImportedRisksFile(
       )
     );
 
-    const dueDate = getCol('Due Date', 'DUE DATE', 'dueDate');
+    const rawDueDate = getCol('Due Date', 'DUE DATE', 'dueDate');
+    const parsedDueYear = getIsoDateYear(rawDueDate);
+    const dueDate =
+      isValidCalendarIsoDate(rawDueDate) &&
+      parsedDueYear !== null &&
+      parsedDueYear >= MIN_RISK_YEAR &&
+      parsedDueYear <= MAX_RISK_YEAR
+        ? rawDueDate
+        : `${year}-06-30`;
     const dueMonth =
       normalizeDueMonthName(getCol('Due Date Month', 'Due Month', 'DUE DATE MONTH', 'dueDateMonth')) ||
+      monthFromIsoDate(dueDate) ||
       'Juni';
     const prioRaw = getCol('Priority', 'PRIORITY RISK', 'isPriority').toLowerCase();
     const isPriority = ['ya', 'yes', 'true', '1', 'priority'].includes(prioRaw);

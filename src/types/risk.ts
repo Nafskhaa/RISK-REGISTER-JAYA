@@ -1,19 +1,110 @@
 export type RiskYear = number;
 
-export const MIN_RISK_YEAR = 2026;
-export const DEFAULT_RISK_YEARS: number[] = [2026, 2027, 2028, 2029, 2030];
+export const MIN_RISK_YEAR = 2027;
+export const MAX_RISK_YEAR = 2100;
+export const MIN_DUE_DATE_ISO = `${MIN_RISK_YEAR}-01-01`;
+export const DEFAULT_RISK_YEARS: number[] = [2027, 2028, 2029, 2030, 2031];
+
+export function getDefaultSelectedRiskYear(now: Date = new Date()): number {
+  const currentWibYear = Number.parseInt(getTodayWibIsoDate(now).slice(0, 4), 10);
+  if (
+    Number.isInteger(currentWibYear) &&
+    currentWibYear >= MIN_RISK_YEAR &&
+    currentWibYear <= MAX_RISK_YEAR
+  ) {
+    return currentWibYear;
+  }
+  return MIN_RISK_YEAR;
+}
 
 export function getAvailableRiskYears(
   risks: Array<{ year: number }>,
-  extraYears: number[] = []
+  extraYears: number[] = [],
+  now: Date = new Date()
 ): number[] {
-  const set = new Set<number>([...DEFAULT_RISK_YEARS, ...extraYears]);
+  const currentYear = getDefaultSelectedRiskYear(now);
+  const dynamicEndYear = Math.min(MAX_RISK_YEAR, Math.max(2031, currentYear + 1));
+  const set = new Set<number>();
+  for (let y = MIN_RISK_YEAR; y <= dynamicEndYear; y++) {
+    set.add(y);
+  }
+  for (const y of extraYears) {
+    if (
+      typeof y === 'number' &&
+      Number.isInteger(y) &&
+      y >= MIN_RISK_YEAR &&
+      y <= MAX_RISK_YEAR
+    ) {
+      set.add(y);
+    }
+  }
   for (const r of risks) {
-    if (typeof r.year === 'number' && Number.isInteger(r.year) && r.year >= MIN_RISK_YEAR) {
+    if (
+      typeof r.year === 'number' &&
+      Number.isInteger(r.year) &&
+      r.year >= MIN_RISK_YEAR &&
+      r.year <= MAX_RISK_YEAR
+    ) {
       set.add(r.year);
     }
   }
   return Array.from(set).sort((a, b) => a - b);
+}
+
+export function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+export function getDaysInMonth(year: number, month1To12: number): number {
+  if (!Number.isInteger(year) || !Number.isInteger(month1To12) || month1To12 < 1 || month1To12 > 12) {
+    return 0;
+  }
+  switch (month1To12) {
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    default:
+      return 31;
+  }
+}
+
+export function isValidCalendarIsoDate(isoDate?: string | null): isoDate is string {
+  if (typeof isoDate !== 'string') return false;
+  const trimmed = isoDate.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const y = Number.parseInt(match[1], 10);
+  const m = Number.parseInt(match[2], 10);
+  const d = Number.parseInt(match[3], 10);
+  if (y < 1900 || y > MAX_RISK_YEAR) return false;
+  if (m < 1 || m > 12) return false;
+  const maxDay = getDaysInMonth(y, m);
+  return d >= 1 && d <= maxDay;
+}
+
+export function getIsoDateYear(isoDate?: string | null): number | null {
+  if (!isValidCalendarIsoDate(isoDate)) return null;
+  return Number.parseInt(isoDate.trim().slice(0, 4), 10);
+}
+
+export function shiftIsoDateToYear(
+  isoDate: string,
+  targetYear: number,
+  fallbackMonthDay: string = '06-30'
+): string {
+  const safeYear = Math.min(MAX_RISK_YEAR, Math.max(MIN_RISK_YEAR, Math.round(targetYear)));
+  if (!isValidCalendarIsoDate(isoDate)) {
+    return `${safeYear}-${fallbackMonthDay}`;
+  }
+  const [, mmStr, ddStr] = isoDate.trim().split('-');
+  const m = Number.parseInt(mmStr, 10);
+  const d = Number.parseInt(ddStr, 10);
+  const clampedDay = Math.min(d, getDaysInMonth(safeYear, m));
+  return `${safeYear}-${String(m).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
 
 export type RiskGrading = 'LOW' | 'MODERATE' | 'HIGH';
@@ -228,7 +319,7 @@ export function getTodayWibIsoDate(now: Date = new Date()): string {
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(now);
-  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const y = parts.find((p) => p.type === 'year')?.value ?? String(MIN_RISK_YEAR);
   const m = parts.find((p) => p.type === 'month')?.value ?? '01';
   const d = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${y}-${m}-${d}`;
