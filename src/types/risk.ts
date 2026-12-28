@@ -179,6 +179,8 @@ export interface RiskTombstoneRecord {
 
 export interface DatabaseSyncConfig {
   gasWebAppUrl: string;
+  /** Shared secret sent to the GAS Web App; must match Script Property SYNC_SECRET. */
+  syncSecret: string;
   spreadsheetId: string;
   driveFolderId: string;
   syncEnabled: boolean;
@@ -190,6 +192,7 @@ export interface DatabaseSyncConfig {
 
 export const DEFAULT_SYNC_CONFIG: DatabaseSyncConfig = {
   gasWebAppUrl: '',
+  syncSecret: '',
   spreadsheetId: '',
   driveFolderId: '',
   syncEnabled: false,

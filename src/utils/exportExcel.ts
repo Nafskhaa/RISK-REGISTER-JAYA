@@ -640,6 +640,16 @@ export async function parseImportedRisksFile(
   file: File,
   units: HospitalUnit[]
 ): Promise<ImportedRiskDraft[]> {
+  // Guard the spreadsheet parser: only small .xlsx/.csv files from trusted sources.
+  // NOTE: xlsx@0.18.5 has known advisories (CVE-2023-30533, CVE-2024-22363);
+  // upgrade to SheetJS >= 0.20.3 from cdn.sheetjs.com or migrate to ExcelJS.
+  const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+  if (file.size > MAX_IMPORT_BYTES) {
+    throw new Error('Ukuran file impor maksimal 5 MB.');
+  }
+  if (!/\.(xlsx|csv)$/i.test(file.name)) {
+    throw new Error('Format file harus .xlsx atau .csv.');
+  }
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
   const sheetName =

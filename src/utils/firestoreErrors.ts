@@ -88,7 +88,7 @@ export function formatFriendlyError(
     return 'Email atau username tersebut sudah terdaftar pada Firebase Authentication.';
   }
   if (msg.includes('auth/weak-password')) {
-    return 'Kata sandi terlalu lemah. Gunakan minimal 6 karakter.';
+    return 'Kata sandi terlalu lemah. Gunakan minimal 12 karakter.';
   }
   if (msg.includes('auth/operation-not-allowed')) {
     return 'Metode login Email/Password belum diaktifkan di Firebase Console. Aktifkan di Authentication > Sign-in method.';

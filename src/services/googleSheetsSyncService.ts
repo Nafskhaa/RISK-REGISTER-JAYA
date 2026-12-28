@@ -527,7 +527,11 @@ export function hasRiskContentChanged(local: RiskItem, remote: RiskItem, hasFull
 // ============================================================================
 // GAS Network Layer (Ping, Transactional Push, Retry Queue Flush, Pull & Reconcile)
 // ============================================================================
-export async function detectGasBackendVersion(gasUrl: string, spreadsheetId?: string): Promise<string> {
+export async function detectGasBackendVersion(
+  gasUrl: string,
+  spreadsheetId?: string,
+  syncSecret?: string
+): Promise<string> {
   const trimmed = gasUrl.trim();
   if (!trimmed || !isValidGasWebAppUrl(trimmed)) return 'unknown';
 
@@ -539,7 +543,8 @@ export async function detectGasBackendVersion(gasUrl: string, spreadsheetId?: st
   try {
     const sep = trimmed.includes('?') ? '&' : '?';
     const sheetParam = spreadsheetId ? `&spreadsheetId=${encodeURIComponent(spreadsheetId)}` : '';
-    const resp = await fetch(`${trimmed}${sep}action=ping${sheetParam}`, {
+    const secretParam = syncSecret ? `&syncSecret=${encodeURIComponent(syncSecret)}` : '';
+    const resp = await fetch(`${trimmed}${sep}action=ping${sheetParam}${secretParam}`, {
       method: 'GET',
       redirect: 'follow',
     });
@@ -597,7 +602,7 @@ export async function pushTransactionToGas(
 
   // Unit-scope safety guard: verify backend supports v3.0 surgical ID operations before posting
   if (meta.actorScope === 'unit') {
-    const backendVer = await detectGasBackendVersion(trimmedUrl, config.spreadsheetId);
+    const backendVer = await detectGasBackendVersion(trimmedUrl, config.spreadsheetId, config.syncSecret);
     const major = Number(String(backendVer).split('.')[0]);
     if (!Number.isFinite(major) || major < 3) {
       const msg =
@@ -776,7 +781,10 @@ export async function pullAndReconcileFromGoogleSheets(params: {
     const sheetParam = config.spreadsheetId
       ? `&spreadsheetId=${encodeURIComponent(config.spreadsheetId)}`
       : '';
-    const resp = await fetch(`${trimmedUrl}${sep}action=pull${sheetParam}`, {
+    const secretParam = config.syncSecret
+      ? `&syncSecret=${encodeURIComponent(config.syncSecret)}`
+      : '';
+    const resp = await fetch(`${trimmedUrl}${sep}action=pull${sheetParam}${secretParam}`, {
       method: 'GET',
       redirect: 'follow',
     });

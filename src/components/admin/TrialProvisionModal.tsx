@@ -110,8 +110,8 @@ export const TrialProvisionModal: React.FC<TrialProvisionModalProps> = ({
     setError(null);
     setResults(null);
 
-    if (passwordMode === 'pattern' && passwordPrefix.trim().length < 4) {
-      setError('Masukkan prefiks pola kata sandi minimal 4 karakter (contoh: pola unik diikuti 01–32).');
+    if (passwordMode === 'pattern' && passwordPrefix.trim().length < 10) {
+      setError('Masukkan prefiks pola kata sandi minimal 10 karakter (total minimal 12). Mode random lebih disarankan.');
       return;
     }
     if (passwordMode === 'custom_map' && Object.keys(parsedCustomMap).length === 0) {
@@ -377,7 +377,7 @@ export const TrialProvisionModal: React.FC<TrialProvisionModalProps> = ({
                       value={passwordPrefix}
                       disabled={running}
                       onChange={(e) => setPasswordPrefix(e.target.value)}
-                      placeholder="Masukkan prefiks pilihan Anda (min. 4 karakter)"
+                      placeholder="Masukkan prefiks pilihan Anda (min. 10 karakter)"
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-800 focus:border-[#00529B] focus:outline-none"
                     />
                     <p className="text-[10px] text-slate-500">

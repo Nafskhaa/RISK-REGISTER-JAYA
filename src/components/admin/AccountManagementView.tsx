@@ -317,8 +317,8 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
       setFormError('Nama Jabatan Lengkap wajib diisi.');
       return;
     }
-    if (modalMode === 'create' && password.length < 6) {
-      setFormError('Kata sandi awal minimal 6 karakter.');
+    if (modalMode === 'create' && password.length < 12) {
+      setFormError('Kata sandi awal minimal 12 karakter.');
       return;
     }
 
@@ -1135,7 +1135,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                 {modalMode === 'create' ? (
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
-                      Kata Sandi Awal (Min. 6 karakter) *
+                      Kata Sandi Awal (Min. 12 karakter) *
                     </label>
                     <div className="relative">
                       <input
@@ -1143,7 +1143,7 @@ export const AccountManagementView: React.FC<AccountManagementViewProps> = ({
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="Minimal 6 karakter"
-                        minLength={6}
+                        minLength={12}
                         required
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 pr-10 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#00529B] focus:outline-none"
                       />

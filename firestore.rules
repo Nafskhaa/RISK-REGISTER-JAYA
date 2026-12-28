@@ -589,10 +589,11 @@ service cloud.firestore {
           'updatedByUid', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'gasWebAppUrl', 'spreadsheetId', 'driveFolderId', 'syncEnabled',
+          'gasWebAppUrl', 'syncSecret', 'spreadsheetId', 'driveFolderId', 'syncEnabled',
           'dueWarningDays', 'lastSyncedAt', 'lastSyncStatus', 'syncHistoryCount',
           'updatedByUid', 'updatedAt'
         ])
+        && (!('syncSecret' in data) || (data.syncSecret is string && data.syncSecret.size() <= 128))
         && data.gasWebAppUrl is string
         && data.gasWebAppUrl.size() <= 500
         && (data.gasWebAppUrl == '' || data.gasWebAppUrl.matches('^https://script\\.google\\.com/macros/s/[a-zA-Z0-9_\\-/]+$'))
