@@ -299,109 +299,92 @@ export function downloadTextFile(
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/**
- * Builds the structured JSON sync payload sent to Google Apps Script (no passwords ever included).
- * Zero duplication: every risk is deduplicated by unique Risk_ID and projected cleanly across
- * Master MHG, Per Unit, Priority, Consolidated Kategori/Unit, Evaluasi Semester, and Audit History.
- */
-export function buildSyncPayload(
-  risks: RiskItem[],
-  units: HospitalUnit[],
-  accounts: UserAccountRecord[],
-  config: DatabaseSyncConfig,
-  actorName: string,
-  auditLogs: RiskAuditLogRecord[] = []
-) {
-  // Deduplicate strictly by unique risk.id
-  const uniqueRisks = Array.from(new Map(risks.map((r) => [r.id, r])).values());
+export interface SyncPayloadOptions {
+  action?: 'sync' | 'upsert_risk' | 'delete_risk';
+  txId?: string;
+  actorScope?: 'admin_qr' | 'unit';
+  targetRiskId?: string;
+  targetRisk?: RiskItem | null;
+  deletedRiskIds?: string[];
+  latestAuditLogs?: RiskAuditLogRecord[];
+}
 
-  const relationLabelOf = (r: RiskItem): string => {
-    const rel = getSemesterRelation(r);
-    if (rel === 'new_s2') return 'New Risk - Semester 2';
-    if (rel === 's1_only') return 'Hanya Semester 1';
-    return 'Berlanjut (S1 → S2)';
+function relationLabelOfRisk(r: RiskItem): string {
+  const rel = getSemesterRelation(r);
+  if (rel === 'new_s2') return 'New Risk - Semester 2';
+  if (rel === 's1_only') return 'Hanya Semester 1';
+  return 'Berlanjut (S1 → S2)';
+}
+
+export function buildSingleRiskSheetProjection(r: RiskItem) {
+  const inherent = getInherentScore(r);
+  const isNewS2 = isNewSemester2Risk(r);
+  const res1 = isNewS2 ? null : getResidualScore(r.semester1);
+  const res2 = getResidualScore(r.semester2);
+  const effS1 = resolveEffectiveRiskGrading(r, 'S1');
+  const effS2 = resolveEffectiveRiskGrading(r, 'S2');
+  const effAll = resolveEffectiveRiskGrading(r, 'ALL');
+  const evalAll = resolveActiveEvaluation(r, 'ALL');
+  const inherentGrading = inherent !== null ? getRiskGrading(inherent) : 'N/A';
+  const mitigationStr = r.mitigationPlan.map((v, i) => `${i + 1}. ${v}`).join('\n');
+
+  const masterRow = {
+    id: r.id,
+    year: r.year,
+    relation: relationLabelOfRisk(r),
+    riskCodeMhg: r.riskCodeMhg,
+    riskCodeUnit: r.riskCodeUnit,
+    category: r.category,
+    description: r.description,
+    impactDescription: r.impactDescription.map((v, i) => `${i + 1}. ${v}`).join('\n'),
+    reporter: r.reporter,
+    ownerPrimary: r.ownerPrimary,
+    ownerAdditional: formatOwnerAdditionalUnitsOnly(r.ownerAdditional) || '-',
+    severity: isNewS2 ? '' : (r.severity ?? ''),
+    likelihood: isNewS2 ? '' : (r.likelihood ?? ''),
+    inherent: isNewS2 ? '' : (inherent ?? ''),
+    grading: inherent !== null ? getRiskGrading(inherent) : 'N/A',
+    mitigationPlan: mitigationStr,
+    dueDate: r.dueDate || '',
+    dueDateMonth: r.dueDateMonth,
+    isPriority: r.isPriority ? 'YA' : 'TIDAK',
+    sem1S: isNewS2 ? 'N/A' : (r.semester1.severity ?? ''),
+    sem1L: isNewS2 ? 'N/A' : (r.semester1.likelihood ?? ''),
+    sem1Residual: isNewS2 ? 'N/A' : (res1 ?? ''),
+    sem1Grading: isNewS2 ? 'N/A' : (res1 !== null ? getRiskGrading(res1) : ''),
+    sem1Rpn: isNewS2 ? 'N/A' : (calculateRpnPercentage(inherent, res1) ?? ''),
+    sem1Status: isNewS2 ? 'N/A' : r.semester1.status,
+    sem2S: r.semester2.severity ?? '',
+    sem2L: r.semester2.likelihood ?? '',
+    sem2Residual: res2 ?? '',
+    sem2Grading: res2 !== null ? getRiskGrading(res2) : '',
+    sem2Rpn: calculateRpnPercentage(inherent, res2) ?? '',
+    sem2Status: r.semester2.status,
+    updatedAt: r.updatedAt,
   };
 
-  const riskRows = uniqueRisks.map((r) => {
-    const inherent = getInherentScore(r);
-    const isNewS2 = isNewSemester2Risk(r);
-    const res1 = isNewS2 ? null : getResidualScore(r.semester1);
-    const res2 = getResidualScore(r.semester2);
-    return {
-      id: r.id,
-      year: r.year,
-      relation: relationLabelOf(r),
-      riskCodeMhg: r.riskCodeMhg,
-      riskCodeUnit: r.riskCodeUnit,
-      category: r.category,
-      description: r.description,
-      impactDescription: r.impactDescription.map((v, i) => `${i + 1}. ${v}`).join('\n'),
-      reporter: r.reporter,
-      ownerPrimary: r.ownerPrimary,
-      ownerAdditional: formatOwnerAdditionalUnitsOnly(r.ownerAdditional) || '-',
-      severity: r.severity ?? '',
-      likelihood: r.likelihood ?? '',
-      inherent: inherent ?? '',
-      grading: inherent !== null ? getRiskGrading(inherent) : 'N/A',
-      mitigationPlan: r.mitigationPlan.map((v, i) => `${i + 1}. ${v}`).join('\n'),
-      dueDate: r.dueDate || '',
-      dueDateMonth: r.dueDateMonth,
-      isPriority: r.isPriority ? 'YA' : 'TIDAK',
-      sem1S: isNewS2 ? 'N/A' : (r.semester1.severity ?? ''),
-      sem1L: isNewS2 ? 'N/A' : (r.semester1.likelihood ?? ''),
-      sem1Residual: isNewS2 ? 'N/A' : (res1 ?? ''),
-      sem1Grading: isNewS2 ? 'N/A' : (res1 !== null ? getRiskGrading(res1) : ''),
-      sem1Rpn: isNewS2 ? 'N/A' : (calculateRpnPercentage(inherent, res1) ?? ''),
-      sem1Status: isNewS2 ? 'N/A' : r.semester1.status,
-      sem2S: r.semester2.severity ?? '',
-      sem2L: r.semester2.likelihood ?? '',
-      sem2Residual: res2 ?? '',
-      sem2Grading: res2 !== null ? getRiskGrading(res2) : '',
-      sem2Rpn: calculateRpnPercentage(inherent, res2) ?? '',
-      sem2Status: r.semester2.status,
-      updatedAt: r.updatedAt,
-    };
-  });
+  const perUnitRow = {
+    id: r.id,
+    year: r.year,
+    ownerPrimary: r.ownerPrimary,
+    riskCodeUnit: r.riskCodeUnit,
+    riskCodeMhg: r.riskCodeMhg,
+    category: r.category,
+    description: r.description,
+    inherent: inherent ?? 'N/A',
+    gradingAwal: inherentGrading,
+    mitigationPlan: mitigationStr,
+    dueDate: r.dueDate || '',
+    isPriority: r.isPriority ? 'YA' : 'TIDAK',
+    gradingS1: effS1.isNa ? 'N/A' : effS1.grading,
+    statusS1: isNewS2 ? 'N/A' : r.semester1.status,
+    gradingS2: effS2.isNa ? 'Belum Dievaluasi' : effS2.grading,
+    statusS2: r.semester2.status,
+    updatedAt: r.updatedAt,
+  };
 
-  const perUnitRows = [...uniqueRisks]
-    .sort((a, b) => {
-      const unitCmp = a.ownerPrimary.localeCompare(b.ownerPrimary);
-      if (unitCmp !== 0) return unitCmp;
-      return a.riskCodeUnit.localeCompare(b.riskCodeUnit);
-    })
-    .map((r) => {
-      const inherent = getInherentScore(r);
-      const effS1 = resolveEffectiveRiskGrading(r, 'S1');
-      const effS2 = resolveEffectiveRiskGrading(r, 'S2');
-      return {
-        id: r.id,
-        year: r.year,
-        ownerPrimary: r.ownerPrimary,
-        riskCodeUnit: r.riskCodeUnit,
-        riskCodeMhg: r.riskCodeMhg,
-        category: r.category,
-        description: r.description,
-        inherent: inherent ?? 'N/A',
-        gradingAwal: inherent !== null ? getRiskGrading(inherent) : 'N/A',
-        mitigationPlan: r.mitigationPlan.map((v, i) => `${i + 1}. ${v}`).join('\n'),
-        dueDate: r.dueDate || '',
-        isPriority: r.isPriority ? 'YA' : 'TIDAK',
-        gradingS1: effS1.isNa ? 'N/A' : effS1.grading,
-        statusS1: isNewSemester2Risk(r) ? 'N/A' : r.semester1.status,
-        gradingS2: effS2.isNa ? 'Belum Dievaluasi' : effS2.grading,
-        statusS2: r.semester2.status,
-        updatedAt: r.updatedAt,
-      };
-    });
-
-  const priorityRows = uniqueRisks
-    .filter((r) => r.isPriority)
-    .map((r) => {
-      const effS1 = resolveEffectiveRiskGrading(r, 'S1');
-      const effS2 = resolveEffectiveRiskGrading(r, 'S2');
-      const effAll = resolveEffectiveRiskGrading(r, 'ALL');
-      const evalAll = resolveActiveEvaluation(r, 'ALL');
-      return {
+  const priorityRow = r.isPriority
+    ? {
         id: r.id,
         year: r.year,
         riskCodeMhg: r.riskCodeMhg,
@@ -415,8 +398,104 @@ export function buildSyncPayload(
         statusActive: evalAll.isNa ? 'N/A' : evalAll.status,
         dueDate: r.dueDate || '',
         updatedAt: r.updatedAt,
-      };
+      }
+    : null;
+
+  const evaluationRows: Array<Record<string, string | number>> = [];
+  if (!isNewS2) {
+    evaluationRows.push({
+      evalKey: `${r.id}__S1`,
+      riskId: r.id,
+      year: r.year,
+      semester: 'Semester 1',
+      riskCodeMhg: r.riskCodeMhg,
+      riskCodeUnit: r.riskCodeUnit,
+      ownerPrimary: r.ownerPrimary,
+      category: r.category,
+      beforeGrading: inherentGrading,
+      residualScore: res1 ?? '',
+      afterGrading: res1 !== null ? getRiskGrading(res1) : '',
+      rpn: calculateRpnPercentage(inherent, res1) ?? '',
+      status: r.semester1.status,
+      notes: r.semester1.notes ?? '',
+      mitigationPlan: mitigationStr,
+      updatedAt: r.updatedAt,
     });
+  }
+  if (isVisibleInSemester(r, 'S2')) {
+    const s1Base = resolveEffectiveRiskGrading(r, 'S1');
+    evaluationRows.push({
+      evalKey: `${r.id}__S2`,
+      riskId: r.id,
+      year: r.year,
+      semester: 'Semester 2',
+      riskCodeMhg: r.riskCodeMhg,
+      riskCodeUnit: r.riskCodeUnit,
+      ownerPrimary: r.ownerPrimary,
+      category: r.category,
+      beforeGrading: isNewS2 ? 'New Risk S2' : (s1Base.isNa ? inherentGrading : s1Base.grading),
+      residualScore: res2 ?? '',
+      afterGrading: res2 !== null ? getRiskGrading(res2) : '',
+      rpn: calculateRpnPercentage(inherent, res2) ?? '',
+      status: r.semester2.status,
+      notes: r.semester2.notes ?? '',
+      mitigationPlan: mitigationStr,
+      updatedAt: r.updatedAt,
+    });
+  }
+
+  return { masterRow, perUnitRow, priorityRow, evaluationRows };
+}
+
+/**
+ * Builds the structured JSON sync payload sent to Google Apps Script (no passwords ever included).
+ * Supports both full reconciliation ('sync') and surgical ID-based mutations ('upsert_risk', 'delete_risk')
+ * with idempotent txId tracking and backward compatibility for older GAS v2.0 deployments.
+ */
+export function buildSyncPayload(
+  risks: RiskItem[],
+  units: HospitalUnit[],
+  accounts: UserAccountRecord[],
+  config: DatabaseSyncConfig,
+  actorName: string,
+  auditLogs: RiskAuditLogRecord[] = [],
+  options: SyncPayloadOptions = {}
+) {
+  const action = options.action ?? 'sync';
+  const txId = options.txId ?? `tx_${action}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const actorScope = options.actorScope ?? 'admin_qr';
+  const deletedSet = new Set<string>(
+    (options.deletedRiskIds ?? []).map((id) => String(id || '').trim()).filter(Boolean)
+  );
+  if (action === 'delete_risk' && options.targetRiskId) {
+    deletedSet.add(options.targetRiskId.trim());
+  }
+
+  // Deduplicate strictly by unique risk.id and exclude deleted/tombstoned IDs
+  const uniqueMap = new Map<string, RiskItem>();
+  for (const r of risks) {
+    if (!r.id || deletedSet.has(r.id)) continue;
+    uniqueMap.set(r.id, r);
+  }
+  if (action === 'upsert_risk' && options.targetRisk && !deletedSet.has(options.targetRisk.id)) {
+    uniqueMap.set(options.targetRisk.id, options.targetRisk);
+  }
+  const uniqueRisks = Array.from(uniqueMap.values());
+
+  const riskRows = uniqueRisks.map((r) => buildSingleRiskSheetProjection(r).masterRow);
+
+  const perUnitRows = [...uniqueRisks]
+    .sort((a, b) => {
+      const unitCmp = a.ownerPrimary.localeCompare(b.ownerPrimary);
+      if (unitCmp !== 0) return unitCmp;
+      return a.riskCodeUnit.localeCompare(b.riskCodeUnit);
+    })
+    .map((r) => buildSingleRiskSheetProjection(r).perUnitRow);
+
+  const priorityRows = uniqueRisks
+    .filter((r) => r.isPriority)
+    .map((r) => buildSingleRiskSheetProjection(r).priorityRow)
+    .filter((row): row is NonNullable<typeof row> => row !== null);
 
   const categoryRows = RISK_CATEGORIES.map((cat, idx) => {
     const subset = uniqueRisks.filter((r) => r.category === cat.name);
@@ -523,57 +602,12 @@ export function buildSyncPayload(
 
   const evaluationRows: Array<Record<string, string | number>> = [];
   for (const r of uniqueRisks) {
-    const inherent = getInherentScore(r);
-    const inherentGrading = inherent !== null ? getRiskGrading(inherent) : 'N/A';
-    const mitigationStr = r.mitigationPlan.map((v, i) => `${i + 1}. ${v}`).join('\n');
-
-    if (!isNewSemester2Risk(r)) {
-      const res1 = getResidualScore(r.semester1);
-      evaluationRows.push({
-        evalKey: `${r.id}__S1`,
-        riskId: r.id,
-        year: r.year,
-        semester: 'Semester 1',
-        riskCodeMhg: r.riskCodeMhg,
-        riskCodeUnit: r.riskCodeUnit,
-        ownerPrimary: r.ownerPrimary,
-        category: r.category,
-        beforeGrading: inherentGrading,
-        residualScore: res1 ?? '',
-        afterGrading: res1 !== null ? getRiskGrading(res1) : '',
-        rpn: calculateRpnPercentage(inherent, res1) ?? '',
-        status: r.semester1.status,
-        notes: r.semester1.notes ?? '',
-        mitigationPlan: mitigationStr,
-        updatedAt: r.updatedAt,
-      });
-    }
-
-    if (isVisibleInSemester(r, 'S2')) {
-      const s1Base = resolveEffectiveRiskGrading(r, 'S1');
-      const res2 = getResidualScore(r.semester2);
-      evaluationRows.push({
-        evalKey: `${r.id}__S2`,
-        riskId: r.id,
-        year: r.year,
-        semester: 'Semester 2',
-        riskCodeMhg: r.riskCodeMhg,
-        riskCodeUnit: r.riskCodeUnit,
-        ownerPrimary: r.ownerPrimary,
-        category: r.category,
-        beforeGrading: isNewSemester2Risk(r) ? 'New Risk S2' : (s1Base.isNa ? inherentGrading : s1Base.grading),
-        residualScore: res2 ?? '',
-        afterGrading: res2 !== null ? getRiskGrading(res2) : '',
-        rpn: calculateRpnPercentage(inherent, res2) ?? '',
-        status: r.semester2.status,
-        notes: r.semester2.notes ?? '',
-        mitigationPlan: mitigationStr,
-        updatedAt: r.updatedAt,
-      });
-    }
+    const proj = buildSingleRiskSheetProjection(r);
+    evaluationRows.push(...proj.evaluationRows);
   }
 
-  const auditRows = auditLogs.map((log) => ({
+  const effectiveAuditSource = options.latestAuditLogs ?? auditLogs;
+  const auditRows = effectiveAuditSource.map((log) => ({
     id: log.id,
     createdAt: log.createdAt,
     year: log.year,
@@ -614,9 +648,16 @@ export function buildSyncPayload(
     active: a.active ? 'Aktif' : 'Nonaktif',
   }));
 
+  const targetProjection =
+    action === 'upsert_risk' && options.targetRisk
+      ? buildSingleRiskSheetProjection(options.targetRisk)
+      : null;
+
   return {
-    action: 'sync',
-    schemaVersion: 2,
+    action,
+    schemaVersion: 3,
+    txId,
+    actorScope,
     app: 'Risk Register MHKN',
     exportedAtWib: new Intl.DateTimeFormat('id-ID', {
       timeZone: 'Asia/Jakarta',
@@ -627,22 +668,32 @@ export function buildSyncPayload(
     spreadsheetId: config.spreadsheetId || '',
     driveFolderId: config.driveFolderId || '',
     driveSubfolders: [...DRIVE_ARCHIVE_SUBFOLDERS],
-    risks: riskRows,
-    perUnit: perUnitRows,
-    priorityRisks: priorityRows,
-    categories: categoryRows,
-    consolidatedUnits: consolidatedUnitRows,
-    evaluations: evaluationRows,
+    targetRiskId: options.targetRiskId || options.targetRisk?.id || '',
+    targetRisk: targetProjection?.masterRow ?? null,
+    targetPerUnit: targetProjection?.perUnitRow ?? null,
+    targetPriority: targetProjection?.priorityRow ?? null,
+    targetEvaluations: targetProjection?.evaluationRows ?? [],
+    deletedRiskIds: Array.from(deletedSet),
+    // Include full snapshot for Admin QR (so older Code.gs v2.0 also stays 100% synced)
+    // For unit-scoped surgical mutations, keep snapshot arrays empty so older v2.0 can never wipe other units.
+    risks: actorScope === 'admin_qr' ? riskRows : [],
+    perUnit: actorScope === 'admin_qr' ? perUnitRows : [],
+    priorityRisks: actorScope === 'admin_qr' ? priorityRows : [],
+    categories: actorScope === 'admin_qr' ? categoryRows : [],
+    consolidatedUnits: actorScope === 'admin_qr' ? consolidatedUnitRows : [],
+    evaluations: actorScope === 'admin_qr' ? evaluationRows : [],
     auditLogs: auditRows,
-    units: unitRows,
-    accounts: accountRows,
+    units: actorScope === 'admin_qr' ? unitRows : [],
+    accounts: actorScope === 'admin_qr' ? accountRows : [],
   };
 }
 
 /**
- * Generates the complete, production-ready Google Apps Script (Code.gs)
+ * Generates the complete, production-ready Google Apps Script (Code.gs v3.0)
  * tailored specifically for Risk Register MHKN (Mayapada Hospital Kuningan)
- * with 10 structured database sheets + 6 organized Google Drive archive folders.
+ * with TRUE TWO-WAY AUTOMATIC SYNC, surgical ID-based upsert/delete, txId idempotency,
+ * deletion tombstones (anti-resurrection), full 32-column Pull, 10 preserved sheets,
+ * and 6 organized Google Drive archive folders.
  */
 export function generateGasCodeGs(config: DatabaseSyncConfig): string {
   const safeSheetId = (config.spreadsheetId || '').replace(/'/g, '');
@@ -650,26 +701,33 @@ export function generateGasCodeGs(config: DatabaseSyncConfig): string {
 
   return `/**
  * ============================================================================
- * RISK REGISTER MHKN — Google Apps Script Backend (Code.gs v2.0)
- * Mayapada Hospital Kuningan (Firestore Primary + Google Sheets/Drive Backup)
+ * RISK REGISTER MHKN — Google Apps Script Backend (Code.gs v3.0 — Two-Way Sync)
+ * Mayapada Hospital Kuningan (Firestore Primary <-> Google Sheets/Drive Two-Way)
  * ============================================================================
- * 10 Sheet Terstruktur + 6 Folder Arsip Google Drive:
- * - 01_Master_MHG          -> Risks_Master
+ * 10 Sheet Resmi (Struktur & Nama Tetap Dipertahankan) + 6 Folder Arsip Drive:
+ * - 01_Master_MHG          -> Risks_Master (32 kolom)
  * - 02_Per_Unit            -> Risk_Per_Unit, Master_Unit_MHKN
  * - 03_Priority            -> Risk_Priority
  * - 04_Consolidated        -> Rekap_Kategori, Consolidated_Unit
  * - 05_Evaluasi_Semester   -> Evaluasi_Semester (Done, On Progress, Not Yet, Closed, Belum Dievaluasi)
  * - 06_Laporan_dan_Riwayat -> Laporan_Riwayat_Audit, Daftar_Akun, Sync_Log + Arsip JSON
  *
- * Petunjuk Singkat:
+ * Fitur Sinkronisasi Otomatis Dua Arah v3.0:
+ * - upsert_risk : Tambah/edit 1 baris secara presisi berdasarkan ID (anti duplikasi).
+ * - delete_risk : Hapus HANYA baris dengan ID persis pada sheet terkait + simpan tombstone (anti muncul kembali).
+ * - pull        : Baca SELURUH 32 kolom Risks_Master + catatan Evaluasi_Semester (termasuk data 2026/2027/2028+).
+ * - sync        : Rekonsiliasi penuh 10 sheet tanpa duplikasi & menghormati daftar tombstone.
+ * - Idempotensi : Setiap transaksi memiliki txId agar retry jaringan tidak pernah menggandakan baris.
+ *
+ * Petunjuk Pembaruan / Deploy:
  * 1. Buka Google Sheets -> menu Extensions -> Apps Script.
- * 2. Hapus isi default Code.gs, tempel seluruh kode ini, lalu Simpan.
- * 3. Tambah file HTML baru bernama "Index" (Index.html), tempel kode Index.html.
- * 4. Klik Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone).
- * 5. Salin URL Web App (/exec) dan tempel di menu Sinkronisasi Database.
+ * 2. Ganti seluruh isi Code.gs dengan kode ini, lalu Simpan (Ctrl+S).
+ * 3. Klik Deploy -> Manage deployments -> ikon Edit (pensil) -> Version: New version -> Deploy.
+ *    (Atau New deployment -> Web app -> Execute as: Me, Who has access: Anyone).
  */
 
 const CONFIG = {
+  VERSION: '3.0',
   SPREADSHEET_ID: '${safeSheetId}', // Kosongkan agar otomatis memakai spreadsheet aktif / membuat DB_RISK_REGISTER_MHKN
   DRIVE_FOLDER_ID: '${safeFolderId}', // Kosongkan agar folder Arsip_Risk_Register_MHKN + 6 subfolder dibuat otomatis
   DEFAULT_DB_NAME: 'DB_RISK_REGISTER_MHKN_Mayapada_Kuningan',
@@ -700,6 +758,17 @@ const SHEETS = {
   ACCOUNTS: 'Daftar_Akun',
   LOG: 'Sync_Log',
 };
+
+const CATEGORY_DEFS = [
+  { no: 1, mhgCode: 'O', unitCode: 'O', name: 'Operational' },
+  { no: 2, mhgCode: 'F', unitCode: 'FIN', name: 'Financial' },
+  { no: 3, mhgCode: 'S', unitCode: 'S', name: 'Strategic' },
+  { no: 4, mhgCode: 'CO', unitCode: 'CO', name: 'Legal/Regulatory' },
+  { no: 5, mhgCode: 'T', unitCode: 'T', name: 'Technology' },
+  { no: 6, mhgCode: 'HC', unitCode: 'HC', name: 'Human Capital' },
+  { no: 7, mhgCode: 'H', unitCode: 'H', name: 'Hazard' },
+  { no: 8, mhgCode: 'CPS', unitCode: 'CPS', name: 'Clinical/Patient Safety' },
+];
 
 const HEADERS = {
   RISKS: [
@@ -774,35 +843,39 @@ function setupRiskRegisterDatabase() {
 
   return {
     ok: true,
+    version: CONFIG.VERSION,
     spreadsheetId: ss.getId(),
     spreadsheetUrl: ss.getUrl(),
     driveFolderId: folder ? folder.getId() : '',
     subfolders: Object.keys(subfolders),
-    message: 'Database Risk Register MHKN (10 Sheet + 6 Folder Drive) siap digunakan.',
+    message: 'Database Risk Register MHKN v3.0 (10 Sheet + 6 Folder Drive) siap digunakan.',
   };
 }
 
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action).toLowerCase() : '';
+  const overrideSheetId = (e && e.parameter && e.parameter.spreadsheetId) ? String(e.parameter.spreadsheetId) : '';
 
   if (action === 'ping') {
-    const ss = getOrCreateSpreadsheet_();
+    const ss = getOrCreateSpreadsheet_(overrideSheetId);
     const risksSheet = ensureSheetWithHeader_(ss, SHEETS.RISKS, HEADERS.RISKS);
     const unitsSheet = ensureSheetWithHeader_(ss, SHEETS.UNITS, HEADERS.UNITS);
     return jsonResponse_({
       ok: true,
-      service: 'Risk Register MHKN GAS Backend v2.0',
+      version: CONFIG.VERSION,
+      service: 'Risk Register MHKN GAS Backend v3.0 (Two-Way Sync)',
       spreadsheetId: ss.getId(),
       spreadsheetName: ss.getName(),
       spreadsheetUrl: ss.getUrl(),
       riskCount: Math.max(0, risksSheet.getLastRow() - 1),
       unitCount: Math.max(0, unitsSheet.getLastRow() - 1),
+      deletedCount: getDeletedRiskIds_().length,
       timestampWib: nowWib_(),
     });
   }
 
   if (action === 'pull') {
-    return jsonResponse_(pullAllDatabaseData_());
+    return jsonResponse_(pullAllDatabaseData_(overrideSheetId));
   }
 
   return HtmlService.createHtmlOutputFromFile('Index')
@@ -817,11 +890,13 @@ function doPost(e) {
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
     const action = String(payload.action || 'sync').toLowerCase();
+    const txId = String(payload.txId || '').trim();
 
     if (action === 'ping') {
       const ss = getOrCreateSpreadsheet_(payload.spreadsheetId);
       return jsonResponse_({
         ok: true,
+        version: CONFIG.VERSION,
         spreadsheetId: ss.getId(),
         spreadsheetUrl: ss.getUrl(),
         timestampWib: nowWib_(),
@@ -829,61 +904,222 @@ function doPost(e) {
     }
 
     const ss = getOrCreateSpreadsheet_(payload.spreadsheetId);
+
+    // Idempotency guard: if this exact txId was already committed, do not duplicate
+    if (txId && hasProcessedTx_(txId)) {
+      const riskSheet = ensureSheetWithHeader_(ss, SHEETS.RISKS, HEADERS.RISKS);
+      return jsonResponse_({
+        ok: true,
+        idempotent: true,
+        version: CONFIG.VERSION,
+        txId: txId,
+        spreadsheetId: ss.getId(),
+        spreadsheetUrl: ss.getUrl(),
+        syncedRisks: Math.max(0, riskSheet.getLastRow() - 1),
+        timestampWib: nowWib_(),
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // ACTION A: SURGICAL ID-BASED UPSERT (Create or Edit 1 risk without touching other rows)
+    // ------------------------------------------------------------------------
+    if (action === 'upsert_risk') {
+      const target = payload.targetRisk;
+      const riskId = String(payload.targetRiskId || (target && target.id) || '').trim();
+      if (!target || !riskId) {
+        return jsonResponse_({ ok: false, error: 'targetRisk atau riskId tidak valid.', timestampWib: nowWib_() });
+      }
+
+      // If this ID was previously deleted and is explicitly re-inserted, clear tombstone
+      removeDeletedRiskId_(riskId);
+
+      // 1. Upsert in Risks_Master by exact Column A ID (zero duplicates)
+      const masterValues = mapRiskRowToMatrix_(target);
+      const upsertMode = upsertRowByKey_(ss, SHEETS.RISKS, HEADERS.RISKS, 0, riskId, masterValues, 15);
+
+      // 2. Upsert in Risk_Per_Unit by exact Column A ID
+      if (payload.targetPerUnit) {
+        upsertRowByKey_(
+          ss,
+          SHEETS.PER_UNIT,
+          HEADERS.PER_UNIT,
+          0,
+          riskId,
+          mapPerUnitRowToMatrix_(payload.targetPerUnit),
+          9
+        );
+      }
+
+      // 3. Upsert or remove in Risk_Priority by exact Column A ID
+      if (payload.targetPriority && String(target.isPriority || '').toUpperCase() === 'YA') {
+        upsertRowByKey_(
+          ss,
+          SHEETS.PRIORITY,
+          HEADERS.PRIORITY,
+          0,
+          riskId,
+          mapPriorityRowToMatrix_(payload.targetPriority),
+          10
+        );
+      } else {
+        deleteRowsByKey_(ss, SHEETS.PRIORITY, HEADERS.PRIORITY, 0, [riskId]);
+      }
+
+      // 4. Replace ONLY rows matching Risk ID (Column B index 1) in Evaluasi_Semester
+      deleteRowsByKey_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS, 1, [riskId]);
+      const targetEvals = Array.isArray(payload.targetEvaluations) ? payload.targetEvaluations : [];
+      if (targetEvals.length > 0) {
+        const evalSheet = ensureSheetWithHeader_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS);
+        const evalMatrix = targetEvals.map(mapEvalRowToMatrix_);
+        const startRow = evalSheet.getLastRow() + 1;
+        evalSheet.getRange(startRow, 1, evalMatrix.length, HEADERS.EVALUATIONS.length).setValues(evalMatrix);
+        applyGradingColumnColors_(evalSheet, startRow, evalMatrix, 11);
+      }
+
+      // 5. Append any new audit logs deduplicated by Log ID (preserving history)
+      if (Array.isArray(payload.auditLogs) && payload.auditLogs.length > 0) {
+        appendUniqueAuditLogs_(ss, payload.auditLogs);
+      }
+
+      // 6. Recalculate Rekap_Kategori, Consolidated_Unit, Master_Unit_MHKN directly from Risks_Master
+      const totalRisks = rebuildSummariesFromMaster_(ss);
+
+      // 7. Record Sync_Log & txId
+      const logSheet = ensureSheetWithHeader_(ss, SHEETS.LOG, HEADERS.LOG);
+      logSheet.appendRow([
+        nowWib_(),
+        upsertMode === 'updated' ? 'UPSERT_UPDATE' : 'UPSERT_CREATE',
+        payload.actor || 'Pengguna',
+        totalRisks,
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.UNITS, HEADERS.UNITS).getLastRow() - 1),
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.ACCOUNTS, HEADERS.ACCOUNTS).getLastRow() - 1),
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.AUDIT, HEADERS.AUDIT).getLastRow() - 1),
+        'BERHASIL',
+        'ID: ' + riskId + ' (' + upsertMode + ') | txId: ' + (txId || '-')
+      ]);
+      if (txId) markTxProcessed_(txId);
+
+      return jsonResponse_({
+        ok: true,
+        version: CONFIG.VERSION,
+        mode: upsertMode,
+        riskId: riskId,
+        txId: txId,
+        spreadsheetId: ss.getId(),
+        spreadsheetUrl: ss.getUrl(),
+        syncedRisks: totalRisks,
+        timestampWib: nowWib_(),
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // ACTION B: SURGICAL ID-BASED DELETE (Delete ONLY matching riskId + save tombstone)
+    // ------------------------------------------------------------------------
+    if (action === 'delete_risk') {
+      const idsToDelete = [];
+      if (payload.targetRiskId) idsToDelete.push(String(payload.targetRiskId).trim());
+      if (Array.isArray(payload.deletedRiskIds)) {
+        payload.deletedRiskIds.forEach(function (d) {
+          const clean = String(d || '').trim();
+          if (clean && idsToDelete.indexOf(clean) === -1) idsToDelete.push(clean);
+        });
+      }
+      if (idsToDelete.length === 0) {
+        return jsonResponse_({ ok: false, error: 'Tidak ada riskId yang akan dihapus.', timestampWib: nowWib_() });
+      }
+
+      // Delete strictly by exact ID (NEVER by row number) and NEVER touch Laporan_Riwayat_Audit!
+      const deletedMaster = deleteRowsByKey_(ss, SHEETS.RISKS, HEADERS.RISKS, 0, idsToDelete);
+      const deletedPerUnit = deleteRowsByKey_(ss, SHEETS.PER_UNIT, HEADERS.PER_UNIT, 0, idsToDelete);
+      const deletedPriority = deleteRowsByKey_(ss, SHEETS.PRIORITY, HEADERS.PRIORITY, 0, idsToDelete);
+      const deletedEvals = deleteRowsByKey_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS, 1, idsToDelete);
+
+      // Persist tombstones so deleted rows can NEVER resurrect
+      addDeletedRiskIds_(idsToDelete);
+
+      // Append deletion audit record while preserving all historical audit rows
+      if (Array.isArray(payload.auditLogs) && payload.auditLogs.length > 0) {
+        appendUniqueAuditLogs_(ss, payload.auditLogs);
+      }
+
+      // Recalculate summary sheets directly from remaining rows in Risks_Master
+      const remainingRisks = rebuildSummariesFromMaster_(ss);
+
+      const logSheet = ensureSheetWithHeader_(ss, SHEETS.LOG, HEADERS.LOG);
+      logSheet.appendRow([
+        nowWib_(),
+        'DELETE_RISK',
+        payload.actor || 'Pengguna',
+        remainingRisks,
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.UNITS, HEADERS.UNITS).getLastRow() - 1),
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.ACCOUNTS, HEADERS.ACCOUNTS).getLastRow() - 1),
+        Math.max(0, ensureSheetWithHeader_(ss, SHEETS.AUDIT, HEADERS.AUDIT).getLastRow() - 1),
+        'BERHASIL',
+        'Hapus ID: ' + idsToDelete.join(', ') + ' (Master:' + deletedMaster + ', Unit:' + deletedPerUnit + ', Prio:' + deletedPriority + ', Eval:' + deletedEvals + ') | txId: ' + (txId || '-')
+      ]);
+      if (txId) markTxProcessed_(txId);
+
+      return jsonResponse_({
+        ok: true,
+        version: CONFIG.VERSION,
+        deletedIds: idsToDelete,
+        deletedCount: deletedMaster,
+        txId: txId,
+        spreadsheetId: ss.getId(),
+        spreadsheetUrl: ss.getUrl(),
+        syncedRisks: remainingRisks,
+        timestampWib: nowWib_(),
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // ACTION C: FULL RECONCILIATION SYNC (Admin QR — 10 sheets + 6 Drive folders)
+    // ------------------------------------------------------------------------
+    if (Array.isArray(payload.deletedRiskIds) && payload.deletedRiskIds.length > 0) {
+      addDeletedRiskIds_(payload.deletedRiskIds);
+    }
+    const tombstoneMap = {};
+    getDeletedRiskIds_().forEach(function (id) { tombstoneMap[id] = true; });
+
     const folder = getOrCreateArchiveFolder_(payload.driveFolderId);
     const subfolders = ensureArchiveSubfolders_(folder);
 
-    const risks = Array.isArray(payload.risks) ? payload.risks : [];
-    const perUnit = Array.isArray(payload.perUnit) ? payload.perUnit : [];
-    const priorityRisks = Array.isArray(payload.priorityRisks) ? payload.priorityRisks : [];
+    const rawRisks = Array.isArray(payload.risks) ? payload.risks : [];
+    const seenRiskIds = {};
+    const risks = [];
+    for (var ri = 0; ri < rawRisks.length; ri++) {
+      var item = rawRisks[ri];
+      var rid = String(item && item.id || '').trim();
+      if (!rid || tombstoneMap[rid] || seenRiskIds[rid]) continue;
+      seenRiskIds[rid] = true;
+      risks.push(item);
+    }
+
+    const perUnit = (Array.isArray(payload.perUnit) ? payload.perUnit : []).filter(function (r) {
+      var rid = String(r && r.id || '').trim();
+      return rid && !tombstoneMap[rid];
+    });
+    const priorityRisks = (Array.isArray(payload.priorityRisks) ? payload.priorityRisks : []).filter(function (r) {
+      var rid = String(r && r.id || '').trim();
+      return rid && !tombstoneMap[rid];
+    });
     const categories = Array.isArray(payload.categories) ? payload.categories : [];
     const consolidatedUnits = Array.isArray(payload.consolidatedUnits) ? payload.consolidatedUnits : [];
-    const evaluations = Array.isArray(payload.evaluations) ? payload.evaluations : [];
+    const evaluations = (Array.isArray(payload.evaluations) ? payload.evaluations : []).filter(function (ev) {
+      var rid = String(ev && ev.riskId || '').trim();
+      return rid && !tombstoneMap[rid];
+    });
     const auditLogs = Array.isArray(payload.auditLogs) ? payload.auditLogs : [];
     const units = Array.isArray(payload.units) ? payload.units : [];
     const accounts = Array.isArray(payload.accounts) ? payload.accounts : [];
 
     // 1. Risks_Master (deduplicated by Risk ID)
-    const riskMatrix = risks.map(function (r) {
-      return [
-        r.id || '', r.year || 2027, r.relation || 'Berlanjut (S1 → S2)',
-        r.riskCodeMhg || '', r.riskCodeUnit || '', r.category || '',
-        r.description || '', r.impactDescription || '', r.reporter || '',
-        r.ownerPrimary || '', r.ownerAdditional || '-',
-        r.severity || '', r.likelihood || '', r.inherent || '', r.grading || '',
-        r.mitigationPlan || '', r.dueDate || '', r.dueDateMonth || '',
-        r.isPriority || 'TIDAK', r.sem1S || '', r.sem1L || '',
-        r.sem1Residual || '', r.sem1Grading || '', r.sem1Rpn !== '' && r.sem1Rpn !== 'N/A' ? r.sem1Rpn + '%' : r.sem1Rpn || '',
-        r.sem1Status || 'Belum Dievaluasi', r.sem2S || '', r.sem2L || '',
-        r.sem2Residual || '', r.sem2Grading || '', r.sem2Rpn !== '' ? r.sem2Rpn + '%' : '',
-        r.sem2Status || 'Belum Dievaluasi', r.updatedAt || nowWib_()
-      ];
-    });
-    replaceTableRows_(ss, SHEETS.RISKS, HEADERS.RISKS, riskMatrix, 15);
-
+    replaceTableRows_(ss, SHEETS.RISKS, HEADERS.RISKS, risks.map(mapRiskRowToMatrix_), 15);
     // 2. Risk_Per_Unit
-    const perUnitMatrix = perUnit.map(function (r) {
-      return [
-        r.id || '', r.year || 2027, r.ownerPrimary || '', r.riskCodeUnit || '',
-        r.riskCodeMhg || '', r.category || '', r.description || '',
-        r.inherent || '', r.gradingAwal || '', r.mitigationPlan || '',
-        r.dueDate || '', r.isPriority || 'TIDAK', r.gradingS1 || '', r.statusS1 || '',
-        r.gradingS2 || '', r.statusS2 || '', r.updatedAt || ''
-      ];
-    });
-    replaceTableRows_(ss, SHEETS.PER_UNIT, HEADERS.PER_UNIT, perUnitMatrix, 9);
-
+    replaceTableRows_(ss, SHEETS.PER_UNIT, HEADERS.PER_UNIT, perUnit.map(mapPerUnitRowToMatrix_), 9);
     // 3. Risk_Priority
-    const priorityMatrix = priorityRisks.map(function (r) {
-      return [
-        r.id || '', r.year || 2027, r.riskCodeMhg || '', r.riskCodeUnit || '',
-        r.ownerPrimary || '', r.category || '', r.description || '',
-        r.gradingS1 || '', r.gradingS2 || '', r.gradingActive || '',
-        r.statusActive || '', r.dueDate || '', r.updatedAt || ''
-      ];
-    });
-    replaceTableRows_(ss, SHEETS.PRIORITY, HEADERS.PRIORITY, priorityMatrix, 10);
-
-    // 4. Rekap_Kategori (Consolidated per 8 Kategori)
+    replaceTableRows_(ss, SHEETS.PRIORITY, HEADERS.PRIORITY, priorityRisks.map(mapPriorityRowToMatrix_), 10);
+    // 4. Rekap_Kategori
     const catMatrix = categories.map(function (c) {
       return [
         c.no || '', c.mhgCode || '', c.unitCode || '', c.name || '',
@@ -894,7 +1130,6 @@ function doPost(e) {
       ];
     });
     replaceTableRows_(ss, SHEETS.CATEGORIES, HEADERS.CATEGORIES, catMatrix, 0);
-
     // 5. Consolidated_Unit
     const consUnitMatrix = consolidatedUnits.map(function (u) {
       return [
@@ -905,31 +1140,12 @@ function doPost(e) {
       ];
     });
     replaceTableRows_(ss, SHEETS.CONSOLIDATED_UNIT, HEADERS.CONSOLIDATED_UNIT, consUnitMatrix, 0);
-
     // 6. Evaluasi_Semester
-    const evalMatrix = evaluations.map(function (ev) {
-      return [
-        ev.evalKey || '', ev.riskId || '', ev.year || 2027, ev.semester || '',
-        ev.riskCodeMhg || '', ev.riskCodeUnit || '', ev.ownerPrimary || '',
-        ev.category || '', ev.beforeGrading || '', ev.residualScore || '',
-        ev.afterGrading || '', ev.rpn !== '' ? ev.rpn + '%' : '',
-        ev.status || 'Belum Dievaluasi', ev.notes || '', ev.mitigationPlan || '',
-        ev.updatedAt || ''
-      ];
-    });
-    replaceTableRows_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS, evalMatrix, 11);
-
-    // 7. Laporan_Riwayat_Audit
-    const auditMatrix = auditLogs.map(function (l) {
-      return [
-        l.id || '', l.createdAt || '', l.year || 2027, l.action || '', l.semester || 'ALL',
-        l.riskCodeMhg || '', l.riskCodeUnit || '', l.ownerPrimary || '', l.category || '',
-        l.beforeGrading || '-', l.afterGrading || '-', l.beforeStatus || '-',
-        l.afterStatus || '-', l.summary || '', l.actorName || '', l.actorRole || ''
-      ];
-    });
-    replaceTableRows_(ss, SHEETS.AUDIT, HEADERS.AUDIT, auditMatrix, 0);
-
+    replaceTableRows_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS, evaluations.map(mapEvalRowToMatrix_), 11);
+    // 7. Laporan_Riwayat_Audit (merge unique audit logs so historical audit rows are never lost)
+    if (auditLogs.length > 0) {
+      appendUniqueAuditLogs_(ss, auditLogs);
+    }
     // 8. Master_Unit_MHKN
     const unitMatrix = units.map(function (u) {
       return [
@@ -937,8 +1153,9 @@ function doPost(e) {
         u.type || 'Resmi MHKN', u.active || 'Aktif', u.riskCount || 0
       ];
     });
-    replaceTableRows_(ss, SHEETS.UNITS, HEADERS.UNITS, unitMatrix, 0);
-
+    if (unitMatrix.length > 0) {
+      replaceTableRows_(ss, SHEETS.UNITS, HEADERS.UNITS, unitMatrix, 0);
+    }
     // 9. Daftar_Akun (Tanpa Password)
     const accMatrix = accounts.map(function (a) {
       return [
@@ -946,7 +1163,9 @@ function doPost(e) {
         a.role || 'User Unit', a.unitCode || '-', a.unitName || '-', a.active || 'Aktif'
       ];
     });
-    replaceTableRows_(ss, SHEETS.ACCOUNTS, HEADERS.ACCOUNTS, accMatrix, 0);
+    if (accMatrix.length > 0) {
+      replaceTableRows_(ss, SHEETS.ACCOUNTS, HEADERS.ACCOUNTS, accMatrix, 0);
+    }
 
     // 10. Arsip JSON Snapshot ke Google Drive (folder 06_Laporan_dan_Riwayat)
     let archiveFileId = '';
@@ -967,18 +1186,21 @@ function doPost(e) {
     const logSheet = ensureSheetWithHeader_(ss, SHEETS.LOG, HEADERS.LOG);
     logSheet.appendRow([
       nowWib_(),
-      'SYNC_PUSH_V2',
+      'SYNC_PUSH_V3',
       payload.actor || 'Admin QR',
       risks.length,
       units.length,
       accounts.length,
       auditLogs.length,
       'BERHASIL',
-      'Sinkronisasi 10 sheet + arsip Google Drive selesai tanpa duplikasi.'
+      'Sinkronisasi penuh 10 sheet + arsip Drive selesai tanpa duplikasi | txId: ' + (txId || '-')
     ]);
+    if (txId) markTxProcessed_(txId);
 
     return jsonResponse_({
       ok: true,
+      version: CONFIG.VERSION,
+      txId: txId,
       spreadsheetId: ss.getId(),
       spreadsheetUrl: ss.getUrl(),
       driveFolderId: folder ? folder.getId() : '',
@@ -992,6 +1214,7 @@ function doPost(e) {
   } catch (err) {
     return jsonResponse_({
       ok: false,
+      version: CONFIG.VERSION,
       error: err && err.message ? err.message : String(err),
       timestampWib: nowWib_(),
     });
@@ -1011,12 +1234,14 @@ function getPortalSummary() {
   const preview = [];
 
   if (lastRiskRow > 1) {
-    const vals = riskSheet.getRange(2, 1, lastRiskRow - 1, 19).getValues();
+    const vals = riskSheet.getRange(2, 1, lastRiskRow - 1, HEADERS.RISKS.length).getValues();
     for (var i = 0; i < vals.length; i++) {
-      var g = String(vals[i][14] || '').toUpperCase();
+      var idVal = String(vals[i][0] || '').trim();
+      if (!idVal) continue;
+      var g = resolveRowEffectiveGrading_(vals[i], 'ALL');
       if (g === 'HIGH') high++;
       else if (g === 'MODERATE') moderate++;
-      else low++;
+      else if (g === 'LOW') low++;
       if (String(vals[i][18]).toUpperCase() === 'YA') priority++;
       if (preview.length < 15) {
         preview.push({
@@ -1025,7 +1250,7 @@ function getPortalSummary() {
           category: vals[i][5],
           description: vals[i][6],
           unit: vals[i][9],
-          inherent: vals[i][13],
+          inherent: vals[i][13] !== '' ? vals[i][13] : (vals[i][27] || 'N/A'),
           grading: g || 'LOW',
         });
       }
@@ -1033,6 +1258,7 @@ function getPortalSummary() {
   }
 
   return {
+    version: CONFIG.VERSION,
     spreadsheetName: ss.getName(),
     spreadsheetUrl: ss.getUrl(),
     totalRisks: Math.max(0, lastRiskRow - 1),
@@ -1045,6 +1271,345 @@ function getPortalSummary() {
     preview: preview,
     checkedAtWib: nowWib_(),
   };
+}
+
+// ============================================================================
+// Row Mappers, Surgical ID-Based Upsert/Delete, Tombstones & Idempotency
+// ============================================================================
+function mapRiskRowToMatrix_(r) {
+  return [
+    r.id || '', r.year || 2027, r.relation || 'Berlanjut (S1 → S2)',
+    r.riskCodeMhg || '', r.riskCodeUnit || '', r.category || '',
+    r.description || '', r.impactDescription || '', r.reporter || '',
+    r.ownerPrimary || '', r.ownerAdditional || '-',
+    r.severity !== undefined && r.severity !== null ? r.severity : '',
+    r.likelihood !== undefined && r.likelihood !== null ? r.likelihood : '',
+    r.inherent !== undefined && r.inherent !== null ? r.inherent : '',
+    r.grading || '',
+    r.mitigationPlan || '', r.dueDate || '', r.dueDateMonth || '',
+    r.isPriority || 'TIDAK',
+    r.sem1S !== undefined && r.sem1S !== null ? r.sem1S : '',
+    r.sem1L !== undefined && r.sem1L !== null ? r.sem1L : '',
+    r.sem1Residual !== undefined && r.sem1Residual !== null ? r.sem1Residual : '',
+    r.sem1Grading || '',
+    r.sem1Rpn !== '' && r.sem1Rpn !== undefined && r.sem1Rpn !== null && r.sem1Rpn !== 'N/A'
+      ? (String(r.sem1Rpn).indexOf('%') !== -1 ? String(r.sem1Rpn) : r.sem1Rpn + '%')
+      : (r.sem1Rpn === 'N/A' ? 'N/A' : ''),
+    r.sem1Status || 'Belum Dievaluasi',
+    r.sem2S !== undefined && r.sem2S !== null ? r.sem2S : '',
+    r.sem2L !== undefined && r.sem2L !== null ? r.sem2L : '',
+    r.sem2Residual !== undefined && r.sem2Residual !== null ? r.sem2Residual : '',
+    r.sem2Grading || '',
+    r.sem2Rpn !== '' && r.sem2Rpn !== undefined && r.sem2Rpn !== null
+      ? (String(r.sem2Rpn).indexOf('%') !== -1 ? String(r.sem2Rpn) : r.sem2Rpn + '%')
+      : '',
+    r.sem2Status || 'Belum Dievaluasi',
+    r.updatedAt || nowIso_()
+  ];
+}
+
+function mapPerUnitRowToMatrix_(r) {
+  return [
+    r.id || '', r.year || 2027, r.ownerPrimary || '', r.riskCodeUnit || '',
+    r.riskCodeMhg || '', r.category || '', r.description || '',
+    r.inherent !== undefined && r.inherent !== null ? r.inherent : '',
+    r.gradingAwal || '', r.mitigationPlan || '',
+    r.dueDate || '', r.isPriority || 'TIDAK', r.gradingS1 || '', r.statusS1 || '',
+    r.gradingS2 || '', r.statusS2 || '', r.updatedAt || nowIso_()
+  ];
+}
+
+function mapPriorityRowToMatrix_(r) {
+  return [
+    r.id || '', r.year || 2027, r.riskCodeMhg || '', r.riskCodeUnit || '',
+    r.ownerPrimary || '', r.category || '', r.description || '',
+    r.gradingS1 || '', r.gradingS2 || '', r.gradingActive || '',
+    r.statusActive || '', r.dueDate || '', r.updatedAt || nowIso_()
+  ];
+}
+
+function mapEvalRowToMatrix_(ev) {
+  return [
+    ev.evalKey || '', ev.riskId || '', ev.year || 2027, ev.semester || '',
+    ev.riskCodeMhg || '', ev.riskCodeUnit || '', ev.ownerPrimary || '',
+    ev.category || '', ev.beforeGrading || '',
+    ev.residualScore !== undefined && ev.residualScore !== null ? ev.residualScore : '',
+    ev.afterGrading || '',
+    ev.rpn !== '' && ev.rpn !== undefined && ev.rpn !== null
+      ? (String(ev.rpn).indexOf('%') !== -1 ? String(ev.rpn) : ev.rpn + '%')
+      : '',
+    ev.status || 'Belum Dievaluasi', ev.notes || '', ev.mitigationPlan || '',
+    ev.updatedAt || nowIso_()
+  ];
+}
+
+function upsertRowByKey_(ss, sheetName, headers, keyColIdx, keyVal, rowValues, gradingColIndex) {
+  const sheet = ensureSheetWithHeader_(ss, sheetName, headers);
+  const lastRow = sheet.getLastRow();
+  const targetKey = String(keyVal || '').trim();
+  const matchedRows = [];
+
+  if (lastRow > 1) {
+    const keys = sheet.getRange(2, keyColIdx + 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < keys.length; i++) {
+      if (String(keys[i][0] || '').trim() === targetKey) {
+        matchedRows.push(i + 2);
+      }
+    }
+  }
+
+  if (matchedRows.length > 0) {
+    // Update the first matching row in place
+    const keepRow = matchedRows[0];
+    sheet.getRange(keepRow, 1, 1, headers.length).setValues([rowValues]);
+    applyGradingColumnColors_(sheet, keepRow, [rowValues], gradingColIndex);
+    // Clean any accidental duplicate rows with the exact same ID (bottom-up)
+    for (var d = matchedRows.length - 1; d >= 1; d--) {
+      sheet.deleteRow(matchedRows[d]);
+    }
+    return 'updated';
+  }
+
+  const nextRow = Math.max(2, lastRow + 1);
+  sheet.getRange(nextRow, 1, 1, headers.length).setValues([rowValues]);
+  applyGradingColumnColors_(sheet, nextRow, [rowValues], gradingColIndex);
+  return 'created';
+}
+
+function deleteRowsByKey_(ss, sheetName, headers, keyColIdx, keysToDelete) {
+  const sheet = ensureSheetWithHeader_(ss, sheetName, headers);
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1 || !keysToDelete || keysToDelete.length === 0) return 0;
+
+  const lookup = {};
+  for (var k = 0; k < keysToDelete.length; k++) {
+    var clean = String(keysToDelete[k] || '').trim();
+    if (clean) lookup[clean] = true;
+  }
+
+  const colVals = sheet.getRange(2, keyColIdx + 1, lastRow - 1, 1).getValues();
+  let removed = 0;
+  // Delete bottom-up so row indices never shift unexpectedly
+  for (var i = colVals.length - 1; i >= 0; i--) {
+    var cellKey = String(colVals[i][0] || '').trim();
+    if (cellKey && lookup[cellKey]) {
+      sheet.deleteRow(i + 2);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+function appendUniqueAuditLogs_(ss, auditLogs) {
+  const sheet = ensureSheetWithHeader_(ss, SHEETS.AUDIT, HEADERS.AUDIT);
+  const lastRow = sheet.getLastRow();
+  const existingIds = {};
+  if (lastRow > 1) {
+    const colA = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < colA.length; i++) {
+      var id = String(colA[i][0] || '').trim();
+      if (id) existingIds[id] = true;
+    }
+  }
+  const newRows = [];
+  for (var j = 0; j < auditLogs.length; j++) {
+    var l = auditLogs[j];
+    var lid = String(l && l.id || '').trim();
+    if (!lid || existingIds[lid]) continue;
+    existingIds[lid] = true;
+    newRows.push([
+      lid, l.createdAt || nowIso_(), l.year || 2027, l.action || '', l.semester || 'ALL',
+      l.riskCodeMhg || '', l.riskCodeUnit || '', l.ownerPrimary || '', l.category || '',
+      l.beforeGrading || '-', l.afterGrading || '-', l.beforeStatus || '-',
+      l.afterStatus || '-', l.summary || '', l.actorName || '', l.actorRole || ''
+    ]);
+  }
+  if (newRows.length > 0) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, HEADERS.AUDIT.length).setValues(newRows);
+  }
+}
+
+function resolveRowEffectiveGrading_(row, period) {
+  const rel = String(row[2] || '').toLowerCase();
+  const isNewS2 = rel.indexOf('new risk') !== -1 || rel.indexOf('khusus semester 2') !== -1;
+  const gAwal = String(row[14] || '').toUpperCase();
+  const gS1 = String(row[22] || '').toUpperCase();
+  const gS2 = String(row[28] || '').toUpperCase();
+  const valid = function (g) { return g === 'HIGH' || g === 'MODERATE' || g === 'LOW'; };
+
+  if (period === 'S1') {
+    if (isNewS2) return '';
+    return valid(gS1) ? gS1 : (valid(gAwal) ? gAwal : '');
+  }
+  if (period === 'S2') {
+    if (valid(gS2)) return gS2;
+    if (isNewS2) return '';
+    return valid(gS1) ? gS1 : (valid(gAwal) ? gAwal : '');
+  }
+  if (valid(gS2)) return gS2;
+  if (!isNewS2 && valid(gS1)) return gS1;
+  if (!isNewS2 && valid(gAwal)) return gAwal;
+  return '';
+}
+
+function resolveRowActiveStatus_(row) {
+  const rel = String(row[2] || '').toLowerCase();
+  const isNewS2 = rel.indexOf('new risk') !== -1 || rel.indexOf('khusus semester 2') !== -1;
+  const s1Status = String(row[24] || 'Belum Dievaluasi').trim();
+  const s2Status = String(row[30] || 'Belum Dievaluasi').trim();
+  const s2Score = row[27];
+  if (isNewS2) return s2Status || 'Belum Dievaluasi';
+  if ((s2Score !== '' && s2Score !== null) || (s2Status && s2Status !== 'Belum Dievaluasi' && s2Status !== 'N/A')) {
+    return s2Status;
+  }
+  return s1Status || 'Belum Dievaluasi';
+}
+
+function rebuildSummariesFromMaster_(ss) {
+  const riskSheet = ensureSheetWithHeader_(ss, SHEETS.RISKS, HEADERS.RISKS);
+  const lastRow = riskSheet.getLastRow();
+  const rows = [];
+  if (lastRow > 1) {
+    const raw = riskSheet.getRange(2, 1, lastRow - 1, HEADERS.RISKS.length).getValues();
+    for (var i = 0; i < raw.length; i++) {
+      if (String(raw[i][0] || '').trim()) rows.push(raw[i]);
+    }
+  }
+
+  // 1. Rebuild Rekap_Kategori
+  const catMatrix = CATEGORY_DEFS.map(function (cat) {
+    let total = 0, high = 0, mod = 0, low = 0;
+    let s1H = 0, s1M = 0, s1L = 0, s2H = 0, s2M = 0, s2L = 0;
+    let cf = 0, newS2 = 0, prio = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (String(r[5] || '').trim().toLowerCase() !== cat.name.toLowerCase()) continue;
+      total++;
+      var rel = String(r[2] || '').toLowerCase();
+      var isNewS2 = rel.indexOf('new risk') !== -1;
+      var isS1Only = rel.indexOf('hanya semester 1') !== -1;
+      if (isNewS2) newS2++;
+      else if (!isS1Only) cf++;
+      if (String(r[18] || '').toUpperCase() === 'YA') prio++;
+
+      var gAll = resolveRowEffectiveGrading_(r, 'ALL');
+      if (gAll === 'HIGH') high++; else if (gAll === 'MODERATE') mod++; else if (gAll === 'LOW') low++;
+      if (!isNewS2) {
+        var g1 = resolveRowEffectiveGrading_(r, 'S1');
+        if (g1 === 'HIGH') s1H++; else if (g1 === 'MODERATE') s1M++; else if (g1 === 'LOW') s1L++;
+      }
+      if (!isS1Only) {
+        var g2 = resolveRowEffectiveGrading_(r, 'S2');
+        if (g2 === 'HIGH') s2H++; else if (g2 === 'MODERATE') s2M++; else if (g2 === 'LOW') s2L++;
+      }
+    }
+    return [cat.no, cat.mhgCode, cat.unitCode, cat.name, total, high, mod, low, s1H, s1M, s1L, s2H, s2M, s2L, cf, newS2, prio];
+  });
+  replaceTableRows_(ss, SHEETS.CATEGORIES, HEADERS.CATEGORIES, catMatrix, 0);
+
+  // 2. Rebuild Consolidated_Unit and update risk count in Master_Unit_MHKN
+  const unitSheet = ensureSheetWithHeader_(ss, SHEETS.UNITS, HEADERS.UNITS);
+  const unitLastRow = unitSheet.getLastRow();
+  if (unitLastRow > 1) {
+    const unitVals = unitSheet.getRange(2, 1, unitLastRow - 1, HEADERS.UNITS.length).getValues();
+    const consMatrix = [];
+    const updatedUnitMatrix = [];
+    for (var u = 0; u < unitVals.length; u++) {
+      var unitId = String(unitVals[u][0] || '');
+      var unitOrder = unitVals[u][1];
+      var unitCode = String(unitVals[u][2] || '');
+      var unitName = String(unitVals[u][3] || '');
+      var unitType = String(unitVals[u][4] || 'Resmi MHKN');
+      var unitActive = String(unitVals[u][5] || 'Aktif');
+      var uTotal = 0, uH = 0, uM = 0, uL = 0, s1T = 0, s2T = 0, uCf = 0, uNew = 0;
+      var done = 0, onProg = 0, notYet = 0, closed = 0, belum = 0;
+
+      for (var rIdx = 0; rIdx < rows.length; rIdx++) {
+        var rr = rows[rIdx];
+        if (String(rr[9] || '').trim().toUpperCase() !== unitName.trim().toUpperCase()) continue;
+        uTotal++;
+        var relStr = String(rr[2] || '').toLowerCase();
+        var isNew = relStr.indexOf('new risk') !== -1;
+        var isS1Only = relStr.indexOf('hanya semester 1') !== -1;
+        if (!isNew) s1T++;
+        if (!isS1Only) s2T++;
+        if (isNew) uNew++; else if (!isS1Only) uCf++;
+        var g = resolveRowEffectiveGrading_(rr, 'ALL');
+        if (g === 'HIGH') uH++; else if (g === 'MODERATE') uM++; else if (g === 'LOW') uL++;
+        var st = resolveRowActiveStatus_(rr);
+        if (st === 'Done') done++;
+        else if (st === 'On Progress') onProg++;
+        else if (st === 'Not Yet') notYet++;
+        else if (st === 'Closed') closed++;
+        else belum++;
+      }
+
+      consMatrix.push([unitId, unitCode, unitName, uTotal, uH, uM, uL, s1T, s2T, uCf, uNew, done, onProg, notYet, closed, belum]);
+      updatedUnitMatrix.push([unitId, unitOrder, unitCode, unitName, unitType, unitActive, uTotal]);
+    }
+    replaceTableRows_(ss, SHEETS.CONSOLIDATED_UNIT, HEADERS.CONSOLIDATED_UNIT, consMatrix, 0);
+    replaceTableRows_(ss, SHEETS.UNITS, HEADERS.UNITS, updatedUnitMatrix, 0);
+  }
+
+  return rows.length;
+}
+
+function getDeletedRiskIds_() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty('MHKN_DELETED_RISK_IDS');
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.map(String) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function addDeletedRiskIds_(ids) {
+  if (!Array.isArray(ids) || ids.length === 0) return;
+  const props = PropertiesService.getScriptProperties();
+  const current = getDeletedRiskIds_();
+  const map = {};
+  current.forEach(function (id) { if (id) map[id] = true; });
+  ids.forEach(function (id) {
+    var clean = String(id || '').trim();
+    if (clean) map[clean] = true;
+  });
+  const merged = Object.keys(map).slice(-500);
+  props.setProperty('MHKN_DELETED_RISK_IDS', JSON.stringify(merged));
+}
+
+function removeDeletedRiskId_(id) {
+  const clean = String(id || '').trim();
+  if (!clean) return;
+  const props = PropertiesService.getScriptProperties();
+  const filtered = getDeletedRiskIds_().filter(function (x) { return x !== clean; });
+  props.setProperty('MHKN_DELETED_RISK_IDS', JSON.stringify(filtered));
+}
+
+function hasProcessedTx_(txId) {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty('MHKN_PROCESSED_TX_IDS');
+    if (!raw) return false;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) && arr.indexOf(txId) !== -1;
+  } catch (e) {
+    return false;
+  }
+}
+
+function markTxProcessed_(txId) {
+  if (!txId) return;
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const raw = props.getProperty('MHKN_PROCESSED_TX_IDS');
+    const arr = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(arr) ? arr : [];
+    if (list.indexOf(txId) === -1) {
+      list.push(txId);
+    }
+    props.setProperty('MHKN_PROCESSED_TX_IDS', JSON.stringify(list.slice(-200)));
+  } catch (e) {}
 }
 
 // ============================================================================
@@ -1116,6 +1681,18 @@ function ensureSheetWithHeader_(ss, name, headers) {
   return sheet;
 }
 
+function applyGradingColumnColors_(sheet, startRow, rows, gradingColIndex) {
+  if (!gradingColIndex || gradingColIndex <= 0 || rows.length === 0) return;
+  const bgColors = rows.map(function (r) {
+    const g = String(r[gradingColIndex - 1] || '').toUpperCase();
+    if (g === 'HIGH') return ['#FEE2E2'];
+    if (g === 'MODERATE') return ['#FEF9C3'];
+    if (g === 'LOW') return ['#DCFCE7'];
+    return ['#F8FAFC'];
+  });
+  sheet.getRange(startRow, gradingColIndex, rows.length, 1).setBackgrounds(bgColors).setFontWeight('bold');
+}
+
 function replaceTableRows_(ss, name, headers, rows, gradingColIndex) {
   const sheet = ensureSheetWithHeader_(ss, name, headers);
   const lastRow = sheet.getLastRow();
@@ -1124,62 +1701,123 @@ function replaceTableRows_(ss, name, headers, rows, gradingColIndex) {
   }
   if (rows.length > 0) {
     sheet.getRange(2, 1, rows.length, headers.length).setValues(rows);
-    if (gradingColIndex > 0) {
-      const bgColors = rows.map(function (r) {
-        const g = String(r[gradingColIndex - 1] || '').toUpperCase();
-        if (g === 'HIGH') return ['#FEE2E2'];
-        if (g === 'MODERATE') return ['#FEF9C3'];
-        if (g === 'LOW') return ['#DCFCE7'];
-        return ['#F8FAFC'];
-      });
-      sheet.getRange(2, gradingColIndex, rows.length, 1).setBackgrounds(bgColors).setFontWeight('bold');
-    }
+    applyGradingColumnColors_(sheet, 2, rows, gradingColIndex);
   }
 }
 
-function pullAllDatabaseData_() {
-  const ss = getOrCreateSpreadsheet_();
+function formatCellDate_(val, asIsoDateTime) {
+  if (!val) return '';
+  if (Object.prototype.toString.call(val) === '[object Date]' && !isNaN(val.getTime())) {
+    return Utilities.formatDate(
+      val,
+      CONFIG.TIMEZONE,
+      asIsoDateTime ? "yyyy-MM-dd'T'HH:mm:ss'Z'" : 'yyyy-MM-dd'
+    );
+  }
+  return String(val).trim();
+}
+
+function parseOptionalScore_(val) {
+  if (val === '' || val === null || val === undefined) return null;
+  const str = String(val).trim().toUpperCase();
+  if (!str || str === 'N/A' || str === '-') return null;
+  const n = Number(str);
+  return isNaN(n) ? null : n;
+}
+
+function pullAllDatabaseData_(overrideSheetId) {
+  const ss = getOrCreateSpreadsheet_(overrideSheetId);
   const sheet = ensureSheetWithHeader_(ss, SHEETS.RISKS, HEADERS.RISKS);
+  const evalSheet = ensureSheetWithHeader_(ss, SHEETS.EVALUATIONS, HEADERS.EVALUATIONS);
+
+  // Build evaluation notes lookup from Evaluasi_Semester (key = riskId + '__S1' / '__S2')
+  const evalNotesMap = {};
+  const evalLastRow = evalSheet.getLastRow();
+  if (evalLastRow > 1) {
+    const evalVals = evalSheet.getRange(2, 1, evalLastRow - 1, HEADERS.EVALUATIONS.length).getValues();
+    evalVals.forEach(function (er) {
+      const rId = String(er[1] || '').trim();
+      const semStr = String(er[3] || '').toLowerCase();
+      const note = String(er[13] || '').trim();
+      if (!rId || !note) return;
+      if (semStr.indexOf('2') !== -1) evalNotesMap[rId + '__S2'] = note;
+      else if (semStr.indexOf('1') !== -1) evalNotesMap[rId + '__S1'] = note;
+    });
+  }
+
+  const deletedIds = getDeletedRiskIds_();
+  const deletedLookup = {};
+  deletedIds.forEach(function (id) { deletedLookup[id] = true; });
+
   const lastRow = sheet.getLastRow();
+  const seenIds = {};
   const records = [];
   if (lastRow > 1) {
     const values = sheet.getRange(2, 1, lastRow - 1, HEADERS.RISKS.length).getValues();
     values.forEach(function (row) {
+      const id = String(row[0] || '').trim();
+      if (!id || deletedLookup[id] || seenIds[id]) return;
+      seenIds[id] = true;
+
+      const relation = String(row[2] || 'Berlanjut (S1 → S2)').trim();
+      const isNewS2 = relation.toLowerCase().indexOf('new risk') !== -1;
+
       records.push({
-        id: row[0],
+        id: id,
         year: Number(row[1]) || 2027,
-        relation: row[2],
-        riskCodeMhg: row[3],
-        riskCodeUnit: row[4],
-        category: row[5],
-        description: row[6],
+        relation: relation,
+        riskCodeMhg: String(row[3] || '').trim(),
+        riskCodeUnit: String(row[4] || '').trim(),
+        category: String(row[5] || '').trim(),
+        description: String(row[6] || '').trim(),
         impactDescription: String(row[7] || ''),
-        reporter: row[8],
-        ownerPrimary: row[9],
-        ownerAdditional: row[10],
-        severity: Number(row[11]) || 1,
-        likelihood: Number(row[12]) || 1,
-        inherent: Number(row[13]) || 1,
-        grading: row[14],
+        reporter: String(row[8] || '').trim(),
+        ownerPrimary: String(row[9] || '').trim(),
+        ownerAdditional: String(row[10] || '').trim(),
+        severity: isNewS2 ? null : parseOptionalScore_(row[11]),
+        likelihood: isNewS2 ? null : parseOptionalScore_(row[12]),
+        inherent: isNewS2 ? null : parseOptionalScore_(row[13]),
+        grading: String(row[14] || '').trim(),
         mitigationPlan: String(row[15] || ''),
-        dueDate: String(row[16] || ''),
-        dueDateMonth: String(row[17] || 'Juni'),
-        isPriority: String(row[18]).toUpperCase() === 'YA',
+        dueDate: formatCellDate_(row[16], false),
+        dueDateMonth: String(row[17] || '').trim(),
+        isPriority: String(row[18] || '').trim().toUpperCase() === 'YA',
+        sem1S: isNewS2 ? null : parseOptionalScore_(row[19]),
+        sem1L: isNewS2 ? null : parseOptionalScore_(row[20]),
+        sem1Residual: isNewS2 ? null : parseOptionalScore_(row[21]),
+        sem1Grading: String(row[22] || '').trim(),
+        sem1Rpn: String(row[23] || '').trim(),
+        sem1Status: isNewS2 ? 'N/A' : (String(row[24] || 'Belum Dievaluasi').trim() || 'Belum Dievaluasi'),
+        sem1Notes: evalNotesMap[id + '__S1'] || '',
+        sem2S: parseOptionalScore_(row[25]),
+        sem2L: parseOptionalScore_(row[26]),
+        sem2Residual: parseOptionalScore_(row[27]),
+        sem2Grading: String(row[28] || '').trim(),
+        sem2Rpn: String(row[29] || '').trim(),
+        sem2Status: String(row[30] || 'Belum Dievaluasi').trim() || 'Belum Dievaluasi',
+        sem2Notes: evalNotesMap[id + '__S2'] || '',
+        updatedAt: formatCellDate_(row[31], true) || nowIso_(),
       });
     });
   }
   return {
     ok: true,
+    version: CONFIG.VERSION,
     spreadsheetId: ss.getId(),
     spreadsheetUrl: ss.getUrl(),
     total: records.length,
     risks: records,
+    deletedRiskIds: deletedIds,
     timestampWib: nowWib_(),
   };
 }
 
 function nowWib_() {
   return Utilities.formatDate(new Date(), CONFIG.TIMEZONE, 'dd/MM/yyyy HH:mm:ss') + ' WIB';
+}
+
+function nowIso_() {
+  return Utilities.formatDate(new Date(), 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
 }
 
 function jsonResponse_(obj) {
@@ -1307,9 +1945,9 @@ export function generateGasIndexHtml(): string {
   <div class="container">
     <section class="hero">
       <div>
-        <div class="badge">Mayapada Hospital Kuningan · Google Sheets &amp; Drive Sync v2.0</div>
-        <h1>Database Risk Register MHKN (2027+)</h1>
-        <p>Endpoint Google Apps Script aktif dengan 10 sheet terstruktur (Master MHG, Per Unit, Priority, Consolidated Kategori/Unit, Evaluasi Semester, Audit Trail, Master Unit, Daftar Akun, Sync Log) serta 6 folder arsip Google Drive.</p>
+        <div class="badge">Mayapada Hospital Kuningan · Google Sheets &amp; Drive Two-Way Sync v3.0</div>
+        <h1>Database Risk Register MHKN (Two-Way Sync)</h1>
+        <p>Endpoint Google Apps Script v3.0 aktif dengan sinkronisasi dua arah otomatis berbasis ID (Create, Edit, Delete + Tombstone anti duplikasi) pada 10 sheet resmi serta 6 folder arsip Google Drive.</p>
       </div>
       <div>
         <a id="openSheetBtn" href="#" target="_blank" rel="noopener" class="btn">Buka Google Sheets</a>

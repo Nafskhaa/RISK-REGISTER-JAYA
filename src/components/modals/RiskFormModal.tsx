@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Lock, Sparkles, Calendar, Info, Plus, Trash2, CheckCircle2 } from 'lucide-react';
+import { X, Lock, Sparkles, Calendar, Info, Plus, Trash2, CheckCircle2, Building2 } from 'lucide-react';
 import {
   ADMIN_QR_UNIT_ID,
   AuthUser,
@@ -10,6 +10,7 @@ import {
   MAX_RISK_YEAR,
   MIN_DUE_DATE_ISO,
   MIN_RISK_YEAR,
+  OWNER_ADDITIONAL_ALL_DEPARTMENTS,
   RISK_CATEGORIES,
   RiskActiveSemesters,
   RiskCategoryName,
@@ -54,14 +55,19 @@ function makeOwnerEntryId(): string {
 
 function parseOwnerAdditionalString(raw: string): {
   notApplicable: boolean;
+  allDepartments: boolean;
   entries: AdditionalOwnerEntry[];
 } {
   const parsed = parseOwnerAdditionalUnits(raw);
   if (parsed.notApplicable) {
-    return { notApplicable: true, entries: [] };
+    return { notApplicable: true, allDepartments: false, entries: [] };
+  }
+  if (parsed.allDepartments) {
+    return { notApplicable: false, allDepartments: true, entries: [] };
   }
   return {
     notApplicable: false,
+    allDepartments: false,
     entries: parsed.units.map((unitName) => ({
       id: makeOwnerEntryId(),
       unitName,
@@ -71,14 +77,19 @@ function parseOwnerAdditionalString(raw: string): {
 
 function serializeOwnerAdditional(
   notApplicable: boolean,
+  allDepartments: boolean,
   entries: AdditionalOwnerEntry[]
 ): string {
   if (notApplicable) return 'Tidak Berlaku';
+  if (allDepartments) return OWNER_ADDITIONAL_ALL_DEPARTMENTS;
   const seen = new Set<string>();
   const out: string[] = [];
   for (const e of entries) {
     const unit = e.unitName.trim();
     if (!unit) continue;
+    if (unit.toLowerCase() === OWNER_ADDITIONAL_ALL_DEPARTMENTS.toLowerCase()) {
+      return OWNER_ADDITIONAL_ALL_DEPARTMENTS;
+    }
     const key = unit.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -200,6 +211,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     lockedUnitName ?? (defaultUnit !== 'ALL' ? defaultUnit : fallbackUnitName)
   );
   const [additionalNotApplicable, setAdditionalNotApplicable] = useState<boolean>(false);
+  const [additionalAllDepartments, setAdditionalAllDepartments] = useState<boolean>(false);
   const [additionalEntries, setAdditionalEntries] = useState<AdditionalOwnerEntry[]>([]);
   const [category, setCategory] = useState<RiskCategoryName>('Operational');
   const [description, setDescription] = useState<string>('');
@@ -264,7 +276,14 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setOwnerPrimary(editingRisk.ownerPrimary);
       const parsedOwners = parseOwnerAdditionalString(editingRisk.ownerAdditional ?? '');
       setAdditionalNotApplicable(parsedOwners.notApplicable);
-      setAdditionalEntries(parsedOwners.entries);
+      setAdditionalAllDepartments(parsedOwners.allDepartments);
+      setAdditionalEntries(
+        parsedOwners.notApplicable || parsedOwners.allDepartments
+          ? []
+          : parsedOwners.entries.length > 0
+          ? parsedOwners.entries
+          : [{ id: makeOwnerEntryId(), unitName: '' }]
+      );
       setCategory(editingRisk.category);
       setDescription(editingRisk.description);
       setImpactText(serializeArrayToEditor(editingRisk.impactDescription));
@@ -319,6 +338,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
       setYear(safeDefaultYear);
       setOwnerPrimary(initialOwner);
       setAdditionalNotApplicable(false);
+      setAdditionalAllDepartments(false);
       setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
       setCategory('Operational');
       setDescription('');
@@ -534,11 +554,12 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
     }
     const serializedOwnerAdditional = serializeOwnerAdditional(
       additionalNotApplicable,
+      additionalAllDepartments,
       additionalEntries
     );
     if (serializedOwnerAdditional.trim().length === 0) {
       nextErrors.ownerAdditional =
-        'Pilih minimal 1 unit Risk Owner Tambahan atau aktifkan "Tidak Berlaku".';
+        'Pilih minimal 1 unit Risk Owner Tambahan, aktifkan "All Departemen", atau pilih "Tidak Berlaku".';
     }
     const trimmedDueDate = dueDate.trim();
     if (!trimmedDueDate) {
@@ -1145,45 +1166,105 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                   Risk Owner Tambahan *
                 </div>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Pilih satu atau lebih unit terkait dari daftar 32 unit Master Data Unit, atau
-                  pilih <strong>Tidak Berlaku</strong>.
+                  Pilih satu atau lebih unit terkait dari daftar {activeMasterUnits.length} unit
+                  Master Data Unit, pilih <strong>All Departemen</strong>, atau{' '}
+                  <strong>Tidak Berlaku</strong>.
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setAdditionalNotApplicable((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      setAdditionalEntries([]);
-                    } else if (additionalEntries.length === 0) {
-                      setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
-                    }
-                    clearFieldError('ownerAdditional');
-                    return next;
-                  });
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
-                  additionalNotApplicable
-                    ? 'border-[#009E60] bg-[#009E60] text-white shadow-xs'
-                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#00529B] hover:text-[#00529B]'
-                }`}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>Tidak Berlaku</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdditionalAllDepartments((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setAdditionalNotApplicable(false);
+                        setAdditionalEntries([]);
+                      } else if (additionalEntries.length === 0) {
+                        setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
+                      }
+                      clearFieldError('ownerAdditional');
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                    additionalAllDepartments
+                      ? 'border-[#00529B] bg-[#00529B] text-white shadow-xs'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-[#00529B] hover:text-[#00529B]'
+                  }`}
+                >
+                  <Building2 className="h-3.5 w-3.5" />
+                  <span>All Departemen</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdditionalNotApplicable((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setAdditionalAllDepartments(false);
+                        setAdditionalEntries([]);
+                      } else if (additionalEntries.length === 0) {
+                        setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
+                      }
+                      clearFieldError('ownerAdditional');
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                    additionalNotApplicable
+                      ? 'border-[#009E60] bg-[#009E60] text-white shadow-xs'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-[#00529B] hover:text-[#00529B]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>Tidak Berlaku</span>
+                </button>
+              </div>
             </div>
 
             {additionalNotApplicable ? (
               <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs font-medium text-[#00864C]">
                 Status: <strong>Tidak Berlaku</strong> — tidak ada Risk Owner Tambahan untuk risiko ini.
               </div>
+            ) : additionalAllDepartments ? (
+              <div className="rounded-xl bg-sky-50/90 border border-sky-200 px-3.5 py-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#00529B]">
+                  <span>
+                    Status: <strong>All Departemen</strong> — seluruh{' '}
+                    <strong>{activeMasterUnits.length} unit aktif</strong> terpilih otomatis.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdditionalAllDepartments(false);
+                      setAdditionalEntries([{ id: makeOwnerEntryId(), unitName: '' }]);
+                      clearFieldError('ownerAdditional');
+                    }}
+                    className="text-[11px] font-semibold text-slate-600 hover:text-[#00529B] underline"
+                  >
+                    Pilih unit manual
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pt-0.5">
+                  {activeMasterUnits.map((u) => (
+                    <span
+                      key={u.id}
+                      className="rounded-md bg-white/90 border border-sky-200/80 px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                    >
+                      {u.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
             ) : (
               <div className="space-y-2.5">
                 {additionalEntries.map((entry, idx) => {
                   const isCustomLegacyUnit =
                     entry.unitName.trim() !== '' &&
+                    entry.unitName !== OWNER_ADDITIONAL_ALL_DEPARTMENTS &&
                     !activeMasterUnits.some((u) => isSameUnitName(u.name, entry.unitName));
 
                   return (
@@ -1200,6 +1281,13 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                           aria-label={`Unit Risk Owner Tambahan ${idx + 1}`}
                           onChange={(e) => {
                             const val = e.target.value;
+                            if (val === OWNER_ADDITIONAL_ALL_DEPARTMENTS) {
+                              setAdditionalAllDepartments(true);
+                              setAdditionalNotApplicable(false);
+                              setAdditionalEntries([]);
+                              clearFieldError('ownerAdditional');
+                              return;
+                            }
                             setAdditionalEntries((prev) =>
                               prev.map((row) =>
                                 row.id === entry.id ? { ...row, unitName: val } : row
@@ -1210,6 +1298,9 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                           className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-[#00529B] focus:outline-none"
                         >
                           <option value="">— Pilih Unit Kerja —</option>
+                          <option value={OWNER_ADDITIONAL_ALL_DEPARTMENTS}>
+                            All Departemen (Semua {activeMasterUnits.length} Unit)
+                          </option>
                           {isCustomLegacyUnit && (
                             <option value={entry.unitName}>
                               {entry.unitName} (data sebelumnya)
@@ -1261,11 +1352,19 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                     <span>Tambah Unit Terkait</span>
                   </button>
 
-                  {serializeOwnerAdditional(additionalNotApplicable, additionalEntries) && (
+                  {serializeOwnerAdditional(
+                    additionalNotApplicable,
+                    additionalAllDepartments,
+                    additionalEntries
+                  ) && (
                     <span className="text-[11px] text-slate-500">
                       Tersimpan sebagai:{' '}
                       <strong className="text-slate-700">
-                        {serializeOwnerAdditional(additionalNotApplicable, additionalEntries)}
+                        {serializeOwnerAdditional(
+                          additionalNotApplicable,
+                          additionalAllDepartments,
+                          additionalEntries
+                        )}
                       </strong>
                     </span>
                   )}

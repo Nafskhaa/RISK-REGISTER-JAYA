@@ -42,9 +42,24 @@ import {
   generateGasIndexHtml,
 } from '../../utils/gasTemplates';
 import {
+  fetchRiskTombstones,
   isValidGasWebAppUrl,
   saveSyncConfig,
 } from '../../services/firestoreService';
+import {
+  GasSyncLogEntry,
+  QueuedGasSyncTransaction,
+  appendGasSyncLog,
+  createSyncTxId,
+  flushSyncRetryQueue,
+  getLocalTombstoneIds,
+  getSyncLogs,
+  getSyncRetryQueue,
+  nowWibString,
+  pullAndReconcileFromGoogleSheets,
+  pushTransactionToGas,
+  subscribeGasSyncStore,
+} from '../../services/googleSheetsSyncService';
 import { formatFriendlyError } from '../../utils/firestoreErrors';
 
 interface DatabaseSyncViewProps {
@@ -54,36 +69,12 @@ interface DatabaseSyncViewProps {
   accounts: UserAccountRecord[];
   auditLogs?: RiskAuditLogRecord[];
   syncConfig: DatabaseSyncConfig;
+  onSelectYear?: (year: number) => void;
   onOpenAdminModal: () => void;
   onToast: (msg: string) => void;
 }
 
 type SyncTab = 'status' | 'schema' | 'code_gs' | 'html_guide';
-
-interface SyncLogEntry {
-  id: string;
-  timeWib: string;
-  action: string;
-  ok: boolean;
-  message: string;
-}
-
-function nowWibString(): string {
-  return (
-    new Intl.DateTimeFormat('id-ID', {
-      timeZone: 'Asia/Jakarta',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    })
-      .format(new Date())
-      .replace(/:/g, '.') + ' WIB'
-  );
-}
 
 export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   user,
@@ -92,6 +83,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   accounts,
   auditLogs = [],
   syncConfig,
+  onSelectYear,
   onOpenAdminModal,
   onToast,
 }) => {
@@ -107,6 +99,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [retryingQueue, setRetryingQueue] = useState(false);
   const [pullingNow, setPullingNow] = useState(false);
   const [showErrorPanel, setShowErrorPanel] = useState(false);
 
@@ -115,13 +108,26 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   const [copiedGs, setCopiedGs] = useState(false);
   const [copiedHtml, setCopiedHtml] = useState(false);
 
-  // Session logs & pulled summary
-  const [logs, setLogs] = useState<SyncLogEntry[]>([]);
+  // Shared reactive logs, retry queue & pulled reconciliation summary
+  const [logs, setLogs] = useState<GasSyncLogEntry[]>(() => getSyncLogs());
+  const [retryQueue, setRetryQueue] = useState<QueuedGasSyncTransaction[]>(() => getSyncRetryQueue());
   const [lastPulledSummary, setLastPulledSummary] = useState<{
     total: number;
+    createdCount: number;
+    updatedCount: number;
+    skippedTombstonedCount: number;
+    purgedFromSheetsCount: number;
+    importedYears: number[];
     spreadsheetUrl?: string;
     timeWib: string;
   } | null>(null);
+
+  useEffect(() => {
+    return subscribeGasSyncStore(() => {
+      setLogs(getSyncLogs());
+      setRetryQueue(getSyncRetryQueue());
+    });
+  }, []);
 
   useEffect(() => {
     setGasUrl(syncConfig.gasWebAppUrl);
@@ -131,6 +137,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   }, [syncConfig]);
 
   const errorLogs = useMemo(() => logs.filter((l) => !l.ok), [logs]);
+  const pendingRetryCount = retryQueue.length;
 
   const draftConfig: DatabaseSyncConfig = useMemo(
     () => ({
@@ -147,16 +154,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
   const indexHtmlContent = useMemo(() => generateGasIndexHtml(), []);
 
   const pushLog = (action: string, ok: boolean, message: string) => {
-    setLogs((prev) => [
-      {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        timeWib: nowWibString(),
-        action,
-        ok,
-        message,
-      },
-      ...prev.slice(0, 29),
-    ]);
+    appendGasSyncLog(action, ok, message);
   };
 
   const handleSaveEndpoint = async () => {
@@ -247,30 +245,39 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
     }
 
     setSyncingNow(true);
-    const payload = buildSyncPayload(risks, units, accounts, draftConfig, user.name, auditLogs);
     try {
-      // Use text/plain to avoid CORS preflight rejection by Google Apps Script Web Apps
-      const resp = await fetch(trimmedUrl, {
-        method: 'POST',
-        redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload),
+      const firestoreTombstones = await fetchRiskTombstones(user);
+      const deletedRiskIds = Array.from(
+        new Set([...getLocalTombstoneIds(), ...firestoreTombstones.map((t) => t.riskId)])
+      );
+      const txId = createSyncTxId('sync');
+      const payload = buildSyncPayload(risks, units, accounts, draftConfig, user.name, auditLogs, {
+        action: 'sync',
+        txId,
+        actorScope: 'admin_qr',
+        deletedRiskIds,
       });
 
-      if (!resp.ok) {
-        throw new Error(`Google Apps Script mengembalikan HTTP ${resp.status}.`);
+      const result = await pushTransactionToGas(draftConfig, payload, {
+        txId,
+        action: 'sync',
+        actorScope: 'admin_qr',
+        label: 'SYNC_PUSH_PENUH',
+        enqueueOnFailure: true,
+      });
+
+      if (!result.ok) {
+        await saveSyncConfig(user.uid, {
+          ...draftConfig,
+          lastSyncStatus: 'Gagal Sinkron',
+        }).catch(() => {});
+        setShowErrorPanel(true);
+        onToast(result.error || 'Sinkronisasi gagal dan masuk antrean retry.');
+        return;
       }
 
-      const result = (await resp.json()) as {
-        ok?: boolean;
-        spreadsheetId?: string;
-        driveFolderId?: string;
-        syncedRisks?: number;
-        error?: string;
-      };
-      if (result.ok === false) {
-        throw new Error(result.error || 'Gagal menulis data ke Google Sheets.');
-      }
+      // Also flush any earlier queued mutations now that endpoint is reachable
+      await flushSyncRetryQueue(draftConfig);
 
       const syncedTime = nowWibString();
       await saveSyncConfig(user.uid, {
@@ -282,22 +289,48 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
         syncHistoryCount: (syncConfig.syncHistoryCount || 0) + 1,
       });
 
-      pushLog(
-        'SYNC_PUSH',
-        true,
-        `Sinkronisasi berhasil: ${risks.length} risiko, ${units.length} unit, ${accounts.length} akun, ${auditLogs.length} audit log terkirim ke 10 sheet & 6 folder Drive.`
+      onToast(
+        `Sinkronisasi ke Google Sheets & Drive berhasil (${result.syncedRisks ?? risks.length} risiko, 10 sheet)!`
       );
-      onToast(`Sinkronisasi ke Google Sheets & Drive berhasil (${risks.length} risiko, 10 sheet)!`);
     } catch (err) {
-      const msg =
-        err instanceof TypeError
-          ? 'Permintaan sinkronisasi terblokir jaringan/CORS. Pastikan Code.gs sudah di-Deploy sebagai Web App (Who has access: Anyone).'
-          : formatFriendlyError(err);
-      pushLog('SYNC_PUSH', false, msg);
+      const msg = formatFriendlyError(err);
+      pushLog('SYNC_PUSH_PENUH', false, msg);
       setShowErrorPanel(true);
       onToast(msg);
     } finally {
       setSyncingNow(false);
+    }
+  };
+
+  const handleRetryFailed = async () => {
+    const trimmedUrl = gasUrl.trim();
+    if (!trimmedUrl || !isValidGasWebAppUrl(trimmedUrl)) {
+      onToast('Isi URL Web App Google Apps Script yang valid terlebih dahulu.');
+      return;
+    }
+
+    setRetryingQueue(true);
+    try {
+      const queueRes = await flushSyncRetryQueue(draftConfig);
+      if (queueRes.processed > 0 && queueRes.remaining === 0) {
+        await saveSyncConfig(user.uid, {
+          ...draftConfig,
+          lastSyncedAt: nowWibString(),
+          lastSyncStatus: 'Tersinkron',
+          syncHistoryCount: (syncConfig.syncHistoryCount || 0) + 1,
+        }).catch(() => {});
+        onToast(`Berhasil mengirim ulang ${queueRes.succeeded} transaksi gagal ke Google Sheets.`);
+      } else if (queueRes.processed === 0) {
+        // Fallback to full reconciliation push if only historical error logs remain
+        await handleSyncData();
+      } else {
+        setShowErrorPanel(true);
+        onToast(
+          `Retry parsial: ${queueRes.succeeded}/${queueRes.processed} berhasil, ${queueRes.remaining} masih dalam antrean.`
+        );
+      }
+    } finally {
+      setRetryingQueue(false);
     }
   };
 
@@ -310,39 +343,38 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
 
     setPullingNow(true);
     try {
-      const sep = trimmedUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${trimmedUrl}${sep}action=pull`, {
-        method: 'GET',
-        redirect: 'follow',
+      const result = await pullAndReconcileFromGoogleSheets({
+        user,
+        config: draftConfig,
+        localRisks: risks,
+        units,
+        accounts,
+        auditLogs,
       });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} saat mengambil data dari Google Sheets.`);
-      }
-      const data = (await resp.json()) as {
-        ok?: boolean;
-        total?: number;
-        spreadsheetUrl?: string;
-        error?: string;
-      };
-      if (data.ok === false) {
-        throw new Error(data.error || 'Gagal menarik data dari Google Sheets.');
+
+      if (!result.ok) {
+        setShowErrorPanel(true);
+        onToast(result.error || 'Gagal menarik & menyinkronkan data dari Google Sheets.');
+        return;
       }
 
-      const timeWib = nowWibString();
       setLastPulledSummary({
-        total: data.total ?? 0,
-        spreadsheetUrl: data.spreadsheetUrl,
-        timeWib,
+        total: result.totalInSheets,
+        createdCount: result.createdCount,
+        updatedCount: result.updatedCount,
+        skippedTombstonedCount: result.skippedTombstonedCount,
+        purgedFromSheetsCount: result.purgedFromSheetsCount,
+        importedYears: result.importedYears,
+        spreadsheetUrl: result.spreadsheetUrl,
+        timeWib: result.timeWib,
       });
-      pushLog('PULL_SHEETS', true, `Berhasil membaca ${data.total ?? 0} baris risiko dari Google Sheets.`);
-      onToast(`Berhasil menarik ringkasan ${data.total ?? 0} data dari Google Sheets.`);
-    } catch (err) {
-      const msg =
-        err instanceof TypeError
-          ? 'Gagal membaca Google Sheets. Pastikan Web App sudah di-Deploy ulang dengan akses "Anyone".'
-          : formatFriendlyError(err);
-      pushLog('PULL_SHEETS', false, msg);
-      onToast(msg);
+
+      onToast(
+        `Pull & rekonsiliasi selesai: ${result.createdCount} risiko dimuat, ${result.updatedCount} diperbarui` +
+          (result.skippedTombstonedCount > 0
+            ? `, ${result.skippedTombstonedCount} data terhapus dijaga tidak muncul kembali.`
+            : '.')
+      );
     } finally {
       setPullingNow(false);
     }
@@ -692,12 +724,18 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
 
               <button
                 type="button"
-                disabled={errorLogs.length === 0 || syncingNow}
-                onClick={() => void handleSyncData()}
+                disabled={(pendingRetryCount === 0 && errorLogs.length === 0) || syncingNow || retryingQueue}
+                onClick={() => void handleRetryFailed()}
                 className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50/70 px-4 py-2 text-xs font-semibold text-amber-800 disabled:opacity-50"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Sinkron Ulang Data Gagal ({errorLogs.length})</span>
+                {retryingQueue ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  Sinkron Ulang Data Gagal ({pendingRetryCount > 0 ? pendingRetryCount : errorLogs.length})
+                </span>
               </button>
 
               <button
@@ -711,16 +749,44 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
                 ) : (
                   <CloudDownload className="h-3.5 w-3.5" />
                 )}
-                <span>Pull Data Sheets</span>
+                <span>{pullingNow ? 'Menarik & Rekonsiliasi...' : 'Pull Data Sheets'}</span>
               </button>
             </div>
 
             {lastPulledSummary && (
               <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
-                <span>
-                  Terakhir ditarik ({lastPulledSummary.timeWib}):{' '}
-                  <strong>{lastPulledSummary.total} baris risiko</strong> ditemukan di Google Sheets.
-                </span>
+                <div className="space-y-1">
+                  <div>
+                    Terakhir ditarik ({lastPulledSummary.timeWib}):{' '}
+                    <strong>{lastPulledSummary.total} baris risiko</strong> di Google Sheets ·{' '}
+                    <strong>{lastPulledSummary.createdCount} baru dimuat ke website</strong> ·{' '}
+                    <strong>{lastPulledSummary.updatedCount} diperbarui</strong>
+                    {lastPulledSummary.skippedTombstonedCount > 0 && (
+                      <>
+                        {' '}· <strong>{lastPulledSummary.skippedTombstonedCount} terhapus dicegah muncul kembali</strong>
+                      </>
+                    )}
+                    .
+                  </div>
+                  {lastPulledSummary.importedYears.length > 0 && onSelectYear && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      <span className="text-[11px] text-emerald-800">Buka periode tahun yang dimuat:</span>
+                      {lastPulledSummary.importedYears.map((yr) => (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => {
+                            onSelectYear(yr);
+                            onToast(`Periode filter dipindahkan ke Tahun ${yr}.`);
+                          }}
+                          className="rounded-md bg-white border border-emerald-300 px-2 py-0.5 text-[11px] font-bold text-[#00529B] hover:bg-sky-50"
+                        >
+                          Tahun {yr}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 {lastPulledSummary.spreadsheetUrl && (
                   <a
                     href={lastPulledSummary.spreadsheetUrl}

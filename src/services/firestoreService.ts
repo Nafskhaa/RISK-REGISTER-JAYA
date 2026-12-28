@@ -56,6 +56,7 @@ import {
   RiskCategoryName,
   RiskItem,
   RiskOriginSemester,
+  RiskTombstoneRecord,
   RiskYear,
   SemesterEvaluation,
   UserAccountRecord,
@@ -3400,4 +3401,241 @@ export function subscribeRiskAuditLogs(
   return onSnapshot(q, mapSnap, (err) => {
     if (onError) onError(err);
   });
+}
+
+// ============================================================================
+// Deletion Tombstones (/risk_tombstones/{riskId}) & Two-Way Sheets Upsert
+// ============================================================================
+export async function recordRiskTombstone(
+  actor: AuthUser,
+  risk: Pick<RiskItem, 'id' | 'year' | 'riskCodeMhg' | 'riskCodeUnit' | 'ownerPrimary' | 'ownerUnitId'>,
+  txId: string
+): Promise<void> {
+  const safeId = sanitizeId(risk.id);
+  if (!safeId) return;
+  const safeTxId = sanitizeId(txId || `tx_del_${Date.now()}`);
+  const safeYear =
+    Number.isInteger(risk.year) && risk.year >= 2026 && risk.year <= MAX_RISK_YEAR
+      ? risk.year
+      : MIN_RISK_YEAR;
+  const payload = {
+    riskId: safeId,
+    year: safeYear,
+    riskCodeMhg: String(risk.riskCodeMhg || '-').trim().slice(0, 40) || '-',
+    riskCodeUnit: String(risk.riskCodeUnit || '-').trim().slice(0, 40) || '-',
+    ownerPrimary: String(risk.ownerPrimary || actor.unitName || 'QR').trim().slice(0, 80) || 'QR',
+    ownerUnitId: String(risk.ownerUnitId || '').trim().slice(0, 64),
+    txId: safeTxId,
+    deletedByUid: auth.currentUser?.uid || actor.uid,
+    deletedByName: String(actor.name || actor.email || 'Pengguna').trim().slice(0, 120) || 'Pengguna',
+    deletedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'risk_tombstones', safeId), payload);
+  } catch {
+    // Tombstone write is best-effort alongside local tombstone cache and must never break delete
+  }
+}
+
+export async function fetchRiskTombstones(user: AuthUser): Promise<RiskTombstoneRecord[]> {
+  try {
+    const colRef = collection(db, 'risk_tombstones');
+    const q =
+      user.role === 'admin_qr'
+        ? query(colRef, limit(2000))
+        : (() => {
+            const assignedNames = Array.from(
+              new Set([...(user.allowedUnitNames ?? []), ...(user.unitName ? [user.unitName] : [])])
+            );
+            const variants = expandUnitNameVariants(assignedNames).slice(0, 30);
+            if (variants.length === 0) return null;
+            return variants.length > 1
+              ? query(colRef, where('ownerPrimary', 'in', variants), limit(500))
+              : query(colRef, where('ownerPrimary', '==', variants[0]), limit(500));
+          })();
+
+    if (!q) return [];
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        riskId: String(data.riskId ?? d.id),
+        year: Number(data.year) || MIN_RISK_YEAR,
+        riskCodeMhg: String(data.riskCodeMhg ?? ''),
+        riskCodeUnit: String(data.riskCodeUnit ?? ''),
+        ownerPrimary: String(data.ownerPrimary ?? ''),
+        ownerUnitId: String(data.ownerUnitId ?? ''),
+        txId: String(data.txId ?? ''),
+        deletedByUid: String(data.deletedByUid ?? ''),
+        deletedByName: String(data.deletedByName ?? ''),
+        deletedAt: toIsoString(data.deletedAt),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function upsertRiskFromGoogleSheets(
+  actor: AuthUser,
+  candidate: RiskItem,
+  existingRisk: RiskItem | null,
+  units: HospitalUnit[] = DEFAULT_HOSPITAL_UNITS
+): Promise<'created' | 'updated' | 'skipped'> {
+  if (actor.role !== 'admin_qr') {
+    throw new Error('Hanya Admin QR yang dapat menjalankan rekonsiliasi penuh dari Google Sheets.');
+  }
+
+  const safeId = sanitizeId(candidate.id);
+  if (!safeId) return 'skipped';
+
+  const safeYear =
+    Number.isInteger(candidate.year) && candidate.year >= 2026 && candidate.year <= MAX_RISK_YEAR
+      ? candidate.year
+      : MIN_RISK_YEAR;
+
+  const canonicalOwner = getCanonicalUnitName(candidate.ownerPrimary || 'IT') || 'IT';
+  const unitObj =
+    units.find((u) => isSameUnitName(u.name, canonicalOwner)) ??
+    getUnitByName(canonicalOwner, units) ??
+    units[0] ??
+    DEFAULT_HOSPITAL_UNITS[0];
+
+  const validCategories = new Set(RISK_CATEGORIES.map((c) => c.name));
+  const safeCategory: RiskCategoryName = validCategories.has(candidate.category)
+    ? candidate.category
+    : 'Operational';
+
+  const cleanDesc = String(candidate.description ?? '').trim().slice(0, 2500);
+  if (cleanDesc.length < 3) return 'skipped';
+
+  const cleanImpacts = (candidate.impactDescription ?? [])
+    .map((s) => String(s ?? '').trim().slice(0, 1000))
+    .filter((s) => s.length > 0)
+    .slice(0, 25);
+  if (cleanImpacts.length === 0) cleanImpacts.push('Dampak risiko tercatat dari Google Sheets.');
+
+  const cleanMitigations = (candidate.mitigationPlan ?? [])
+    .map((s) => String(s ?? '').trim().slice(0, 1000))
+    .filter((s) => s.length > 0)
+    .slice(0, 30);
+  if (cleanMitigations.length === 0) {
+    cleanMitigations.push('Monitoring dan tindak lanjut mitigasi oleh unit terkait.');
+  }
+
+  const originSemester: RiskOriginSemester = candidate.originSemester === 'S2' ? 'S2' : 'S1';
+  const activeSemesters: RiskActiveSemesters =
+    originSemester === 'S2'
+      ? 'S2_ONLY'
+      : candidate.activeSemesters === 'S1_ONLY'
+      ? 'S1_ONLY'
+      : 'BOTH';
+
+  const rawDueDate = String(candidate.dueDate ?? '').trim().slice(0, 20);
+  const safeDueDate =
+    rawDueDate.length >= 4
+      ? rawDueDate
+      : originSemester === 'S2'
+      ? `${safeYear}-12-15`
+      : `${safeYear}-06-30`;
+  const safeDueMonth = (
+    normalizeDueMonthName(candidate.dueDateMonth) ||
+    monthFromIsoDate(safeDueDate) ||
+    'Juni'
+  ).slice(0, 20);
+
+  const safeOwnerAdditional = (
+    String(candidate.ownerAdditional ?? '').trim() || 'Tidak Berlaku'
+  ).slice(0, 500);
+  const safeReporter = (
+    String(candidate.reporter ?? '').trim().length >= 2
+      ? String(candidate.reporter ?? '').trim()
+      : unitObj.name
+  ).slice(0, 120);
+
+  const safeSem1 = sanitizeSemesterEval(
+    originSemester === 'S2'
+      ? { severity: null, likelihood: null, status: 'Belum Dievaluasi', notes: '' }
+      : candidate.semester1
+  );
+  const safeSem2 = sanitizeSemesterEval(candidate.semester2);
+
+  const safeSev = originSemester === 'S2' ? null : clampScore(candidate.severity ?? 3);
+  const safeLik = originSemester === 'S2' ? null : clampScore(candidate.likelihood ?? 2);
+
+  const riskRef = doc(db, 'risks', safeId);
+
+  if (!existingRisk) {
+    const safeMhg =
+      String(candidate.riskCodeMhg ?? '').trim().length >= 3
+        ? String(candidate.riskCodeMhg).trim().slice(0, 40)
+        : `MHG/KN.${getCategoryDef(safeCategory).mhgCode}.001`;
+    const safeUnitCode =
+      String(candidate.riskCodeUnit ?? '').trim().length >= 3
+        ? String(candidate.riskCodeUnit).trim().slice(0, 40)
+        : `${unitObj.code}.KN.${getCategoryDef(safeCategory).unitCode}.001`;
+
+    const createPayload = {
+      id: safeId,
+      year: safeYear,
+      riskCodeMhg: safeMhg,
+      riskCodeUnit: safeUnitCode,
+      category: safeCategory,
+      description: cleanDesc,
+      impactDescription: cleanImpacts,
+      reporter: safeReporter,
+      ownerPrimary: unitObj.name.slice(0, 80),
+      ownerUnitId: unitObj.id.slice(0, 64),
+      ownerAdditional: safeOwnerAdditional,
+      severity: safeSev,
+      likelihood: safeLik,
+      mitigationPlan: cleanMitigations,
+      dueDate: safeDueDate,
+      dueDateMonth: safeDueMonth,
+      isPriority: Boolean(candidate.isPriority),
+      originSemester,
+      activeSemesters,
+      semester1: safeSem1,
+      semester2: safeSem2,
+      createdByUid: auth.currentUser?.uid || actor.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(riskRef, createPayload);
+      return 'created';
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `risks/${safeId}`);
+    }
+  }
+
+  // Update existing document in-place by exact ID without altering immutable key fields
+  const updatePatch: Record<string, unknown> = {
+    description: cleanDesc,
+    impactDescription: cleanImpacts,
+    reporter: safeReporter,
+    ownerPrimary: unitObj.name.slice(0, 80),
+    ownerUnitId: unitObj.id.slice(0, 64),
+    ownerAdditional: safeOwnerAdditional,
+    severity: safeSev,
+    likelihood: safeLik,
+    mitigationPlan: cleanMitigations,
+    dueDate: safeDueDate,
+    dueDateMonth: safeDueMonth,
+    isPriority: Boolean(candidate.isPriority),
+    originSemester,
+    activeSemesters,
+    semester1: safeSem1,
+    semester2: safeSem2,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await updateDoc(riskRef, updatePatch);
+    return 'updated';
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `risks/${safeId}`);
+  }
 }

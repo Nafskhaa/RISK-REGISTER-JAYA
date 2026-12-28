@@ -49,10 +49,14 @@ import {
   deleteRiskRecord,
   ensureDefaultUnitsInitialized,
   ensureRiskCountersInitializedForYears,
+  fetchRiskTombstones,
+  isValidGasWebAppUrl,
   logoutFirebase,
   recordPreviewLog,
   recordRiskAuditLog,
+  recordRiskTombstone,
   resolveAuthenticatedProfile,
+  saveSyncConfig,
   seedInitialRisksExplicit,
   subscribeAccounts,
   subscribeAllMasterUnits,
@@ -66,6 +70,17 @@ import {
   updateRiskDetails,
   updateRiskSemesterEvaluation,
 } from './services/firestoreService';
+import { buildSyncPayload } from './utils/gasTemplates';
+import {
+  addLocalTombstoneIds,
+  createSyncTxId,
+  flushSyncRetryQueue,
+  getLocalTombstoneIds,
+  nowWibString,
+  pullAndReconcileFromGoogleSheets,
+  pushTransactionToGas,
+  removeLocalTombstoneId,
+} from './services/googleSheetsSyncService';
 import { formatFriendlyError } from './utils/firestoreErrors';
 import { exportRisksToXlsx } from './utils/exportExcel';
 import { exportRisksToPdf } from './utils/exportPdf';
@@ -345,22 +360,28 @@ export default function App() {
     );
 
     let unsubAccounts: (() => void) | null = null;
-    let unsubSyncConfig: (() => void) | null = null;
     let unsubPreviewLogs: (() => void) | null = null;
+    // Subscribe sync_config for BOTH Admin QR and Unit users so every CRUD change auto-syncs to Google Sheets
+    const unsubSyncConfig = subscribeSyncConfig(
+      (liveCfg) => setSyncConfig(liveCfg),
+      (err) => {
+        if (authUser.role === 'admin_qr') {
+          showToast(formatFriendlyError(err));
+        } else {
+          setSyncConfig(DEFAULT_SYNC_CONFIG);
+        }
+      }
+    );
+
     if (authUser.role === 'admin_qr') {
       unsubAccounts = subscribeAccounts(
         (liveAccounts) => setAccounts(liveAccounts),
-        (err) => showToast(formatFriendlyError(err))
-      );
-      unsubSyncConfig = subscribeSyncConfig(
-        (liveCfg) => setSyncConfig(liveCfg),
         (err) => showToast(formatFriendlyError(err))
       );
       unsubPreviewLogs = subscribePreviewLogs((liveLogs) => setPreviewLogs(liveLogs));
     } else {
       setAccounts([]);
       setPreviewLogs([]);
-      setSyncConfig(DEFAULT_SYNC_CONFIG);
     }
 
     return () => {
@@ -368,8 +389,8 @@ export default function App() {
       unsubMasterUnits();
       unsubRisks();
       unsubAuditLogs();
+      unsubSyncConfig();
       if (unsubAccounts) unsubAccounts();
-      if (unsubSyncConfig) unsubSyncConfig();
       if (unsubPreviewLogs) unsubPreviewLogs();
     };
   }, [authReady, authUser, showToast]);
@@ -385,6 +406,186 @@ export default function App() {
     yearsToCheck.forEach((y) => countersCheckedRef.current.add(y));
     void ensureRiskCountersInitializedForYears(yearsToCheck, risks, units);
   }, [authReady, authUser, loadingRisks, selectedYear, risks, units]);
+
+  // Live refs so background two-way Google Sheets sync callbacks never read stale closures
+  const risksRef = useRef<RiskItem[]>(risks);
+  const unitsRef = useRef<HospitalUnit[]>(units);
+  const accountsRef = useRef<UserAccountRecord[]>(accounts);
+  const auditLogsRef = useRef<RiskAuditLogRecord[]>(auditLogs);
+  const syncConfigRef = useRef<DatabaseSyncConfig>(syncConfig);
+  const authUserRef = useRef<AuthUser | null>(authUser);
+
+  risksRef.current = risks;
+  unitsRef.current = units;
+  accountsRef.current = accounts;
+  auditLogsRef.current = auditLogs;
+  syncConfigRef.current = syncConfig;
+  authUserRef.current = authUser;
+
+  const triggerAutoGasUpsert = useCallback(
+    async (
+      targetRisk: RiskItem,
+      txPrefix: 'create' | 'update' | 'eval' | 'prio',
+      label: string
+    ) => {
+      const user = authUserRef.current;
+      const cfg = syncConfigRef.current;
+      if (!user || !cfg.syncEnabled || !cfg.gasWebAppUrl || !isValidGasWebAppUrl(cfg.gasWebAppUrl)) {
+        return;
+      }
+      removeLocalTombstoneId(targetRisk.id);
+      const txId = createSyncTxId(txPrefix);
+      const currentRisks = risksRef.current;
+      const patchedRisks = [
+        ...currentRisks.filter((r) => r.id !== targetRisk.id),
+        targetRisk,
+      ];
+      const payload = buildSyncPayload(
+        patchedRisks,
+        unitsRef.current,
+        accountsRef.current,
+        cfg,
+        user.name,
+        auditLogsRef.current,
+        {
+          action: 'upsert_risk',
+          txId,
+          actorScope: user.role,
+          targetRiskId: targetRisk.id,
+          targetRisk,
+          deletedRiskIds: getLocalTombstoneIds(),
+        }
+      );
+
+      const res = await pushTransactionToGas(cfg, payload, {
+        txId,
+        action: 'upsert_risk',
+        riskId: targetRisk.id,
+        actorScope: user.role,
+        label,
+        enqueueOnFailure: true,
+      });
+
+      if (user.role === 'admin_qr') {
+        try {
+          await saveSyncConfig(user.uid, {
+            ...cfg,
+            spreadsheetId: res.spreadsheetId || cfg.spreadsheetId,
+            driveFolderId: res.driveFolderId || cfg.driveFolderId,
+            lastSyncedAt: res.ok ? nowWibString() : cfg.lastSyncedAt,
+            lastSyncStatus: res.ok ? 'Tersinkron' : 'Gagal Sinkron',
+            syncHistoryCount: res.ok ? (cfg.syncHistoryCount || 0) + 1 : cfg.syncHistoryCount,
+          });
+        } catch {
+          // Non-fatal metadata update
+        }
+      }
+    },
+    []
+  );
+
+  const triggerAutoGasDelete = useCallback(async (deletedRisk: RiskItem, txId: string) => {
+    const user = authUserRef.current;
+    const cfg = syncConfigRef.current;
+    const allTombstones = addLocalTombstoneIds([deletedRisk.id]);
+    if (!user || !cfg.syncEnabled || !cfg.gasWebAppUrl || !isValidGasWebAppUrl(cfg.gasWebAppUrl)) {
+      return;
+    }
+
+    let remoteTombstones: string[] = [];
+    try {
+      const records = await fetchRiskTombstones(user);
+      remoteTombstones = records.map((r) => r.riskId);
+    } catch {
+      // Fallback to local tombstones
+    }
+    const mergedDeletedIds = Array.from(new Set([...allTombstones, ...remoteTombstones, deletedRisk.id]));
+    const remainingRisks = risksRef.current.filter((r) => r.id !== deletedRisk.id);
+
+    const payload = buildSyncPayload(
+      remainingRisks,
+      unitsRef.current,
+      accountsRef.current,
+      cfg,
+      user.name,
+      auditLogsRef.current,
+      {
+        action: 'delete_risk',
+        txId,
+        actorScope: user.role,
+        targetRiskId: deletedRisk.id,
+        deletedRiskIds: mergedDeletedIds,
+      }
+    );
+
+    const res = await pushTransactionToGas(cfg, payload, {
+      txId,
+      action: 'delete_risk',
+      riskId: deletedRisk.id,
+      actorScope: user.role,
+      label: 'AUTO_DELETE_SHEETS',
+      enqueueOnFailure: true,
+    });
+
+    if (user.role === 'admin_qr') {
+      try {
+        await saveSyncConfig(user.uid, {
+          ...cfg,
+          spreadsheetId: res.spreadsheetId || cfg.spreadsheetId,
+          driveFolderId: res.driveFolderId || cfg.driveFolderId,
+          lastSyncedAt: res.ok ? nowWibString() : cfg.lastSyncedAt,
+          lastSyncStatus: res.ok ? 'Tersinkron' : 'Gagal Sinkron',
+          syncHistoryCount: res.ok ? (cfg.syncHistoryCount || 0) + 1 : cfg.syncHistoryCount,
+        });
+      } catch {
+        // Non-fatal metadata update
+      }
+    }
+  }, []);
+
+  // Automatic startup reconciliation (flush failed queue + pull existing/edited rows from Google Sheets)
+  const autoReconciledKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!authReady || !authUser || loadingRisks) return;
+    if (!syncConfig.syncEnabled || !syncConfig.gasWebAppUrl || !isValidGasWebAppUrl(syncConfig.gasWebAppUrl)) {
+      return;
+    }
+    const sessionKey = `${authUser.uid}|${syncConfig.gasWebAppUrl.trim()}`;
+    if (autoReconciledKeyRef.current === sessionKey) return;
+    autoReconciledKeyRef.current = sessionKey;
+
+    void (async () => {
+      await flushSyncRetryQueue(syncConfigRef.current);
+      if (authUser.role === 'admin_qr') {
+        const result = await pullAndReconcileFromGoogleSheets({
+          user: authUser,
+          config: syncConfigRef.current,
+          localRisks: risksRef.current,
+          units: unitsRef.current,
+          accounts: accountsRef.current,
+          auditLogs: auditLogsRef.current,
+        });
+        if (result.ok && (result.createdCount > 0 || result.updatedCount > 0 || result.purgedFromSheetsCount > 0)) {
+          showToast(
+            `Sinkronisasi Google Sheets otomatis: ${result.createdCount} risiko dimuat, ${result.updatedCount} diperbarui` +
+              (result.purgedFromSheetsCount > 0 ? `, ${result.purgedFromSheetsCount} data terhapus dibersihkan.` : '.')
+          );
+        }
+      }
+    })();
+  }, [authReady, authUser, loadingRisks, syncConfig.syncEnabled, syncConfig.gasWebAppUrl, showToast]);
+
+  // Automatically flush queued failed sync transactions whenever browser connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      const cfg = syncConfigRef.current;
+      if (cfg.syncEnabled && cfg.gasWebAppUrl && isValidGasWebAppUrl(cfg.gasWebAppUrl)) {
+        void flushSyncRetryQueue(cfg);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
 
   const handleLogout = async () => {
     try {
@@ -782,6 +983,36 @@ export default function App() {
             beforeGrading: prevInherent !== null ? getRiskGrading(prevInherent) : undefined,
             afterGrading: nextInherent !== null ? getRiskGrading(nextInherent) : undefined,
           });
+          const nextSem1 =
+            payload.originSemester !== 'S2' && payload.initialSemester1
+              ? payload.initialSemester1
+              : existingRisk.semester1;
+          const nextSem2 = payload.initialSemester2 ?? existingRisk.semester2;
+          const nextActiveSemesters: RiskActiveSemesters =
+            payload.originSemester !== 'S2' &&
+            getRiskActiveSemesters(existingRisk) === 'S1_ONLY' &&
+            payload.initialSemester2 &&
+            hasSemester2Evaluation({ semester2: payload.initialSemester2 })
+              ? 'BOTH'
+              : payload.activeSemesters ?? existingRisk.activeSemesters ?? 'BOTH';
+          const syncedEditedRisk: RiskItem = {
+            ...existingRisk,
+            description: payload.description,
+            impactDescription: payload.impactDescription,
+            reporter: payload.reporter,
+            ownerAdditional: payload.ownerAdditional,
+            severity: payload.severity,
+            likelihood: payload.likelihood,
+            mitigationPlan: payload.mitigationPlan,
+            dueDate: payload.dueDate,
+            dueDateMonth: payload.dueDateMonth,
+            isPriority: payload.isPriority,
+            activeSemesters: nextActiveSemesters,
+            semester1: nextSem1,
+            semester2: nextSem2,
+            updatedAt: new Date().toISOString(),
+          };
+          void triggerAutoGasUpsert(syncedEditedRisk, 'update', 'AUTO_UPDATE_SHEETS');
         }
         showToast('Perubahan data risiko berhasil disimpan.');
       } else {
@@ -818,6 +1049,46 @@ export default function App() {
             ? payload.initialSemester2?.status ?? 'Belum Dievaluasi'
             : payload.initialSemester1?.status ?? 'Belum Dievaluasi',
         });
+        const nowIso = new Date().toISOString();
+        const syncedNewRisk: RiskItem = {
+          id: created.id,
+          year: payload.year,
+          riskCodeMhg: created.riskCodeMhg,
+          riskCodeUnit: created.riskCodeUnit,
+          category: payload.category,
+          description: payload.description,
+          impactDescription: payload.impactDescription,
+          reporter: payload.reporter,
+          ownerPrimary: payload.ownerPrimary,
+          ownerUnitId:
+            combinedUnits.find((u) => isSameUnitName(u.name, payload.ownerPrimary))?.id ?? '',
+          ownerAdditional: payload.ownerAdditional,
+          severity: isS2Origin ? null : payload.severity,
+          likelihood: isS2Origin ? null : payload.likelihood,
+          mitigationPlan: payload.mitigationPlan,
+          dueDate: payload.dueDate,
+          dueDateMonth: payload.dueDateMonth,
+          isPriority: payload.isPriority,
+          originSemester: isS2Origin ? 'S2' : 'S1',
+          activeSemesters: isS2Origin ? 'S2_ONLY' : (payload.activeSemesters ?? 'BOTH'),
+          semester1: isS2Origin
+            ? { severity: null, likelihood: null, status: 'Belum Dievaluasi', notes: '' }
+            : payload.initialSemester1 ?? {
+                severity: null,
+                likelihood: null,
+                status: 'Belum Dievaluasi',
+                notes: '',
+              },
+          semester2: payload.initialSemester2 ?? {
+            severity: null,
+            likelihood: null,
+            status: 'Belum Dievaluasi',
+            notes: '',
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        void triggerAutoGasUpsert(syncedNewRisk, 'create', 'AUTO_CREATE_SHEETS');
         if (payload.year !== selectedYear) {
           setSelectedYear(payload.year);
         }
@@ -861,6 +1132,11 @@ export default function App() {
             : `Menghapus ${current.riskCodeUnit} dari daftar Priority Risk.`,
         });
       }
+      void triggerAutoGasUpsert(
+        { ...current, isPriority: nextPriority, updatedAt: new Date().toISOString() },
+        'prio',
+        'AUTO_PRIORITY_SHEETS'
+      );
       showToast(
         nextPriority
           ? `${current.riskCodeUnit} ditandai sebagai Priority Risk.`
@@ -882,7 +1158,13 @@ export default function App() {
       return;
     }
     const target = risks.find((r) => r.id === riskId);
+    const deleteTxId = createSyncTxId('delete');
     try {
+      // Record immutable deletion tombstone before/with deletion so Pull can never resurrect this ID
+      if (authUser && target) {
+        addLocalTombstoneIds([target.id]);
+        await recordRiskTombstone(authUser, target, deleteTxId);
+      }
       await deleteRiskRecord(riskId, combinedUnits);
       if (detailRiskId === riskId) setDetailRiskId(null);
       if (target) {
@@ -899,8 +1181,9 @@ export default function App() {
             summary: `Menghapus risiko ${target.riskCodeUnit} (${target.riskCodeMhg}); nomor kode dikembalikan ke antrean pakai ulang.`,
           });
         }
+        void triggerAutoGasDelete(target, deleteTxId);
         showToast(
-          `Risiko ${target.riskCodeUnit} berhasil dihapus dan nomor kodenya siap digunakan kembali.`
+          `Risiko ${target.riskCodeUnit} berhasil dihapus dari website & disinkronkan ke Google Sheets.`
         );
       }
     } catch (err) {
@@ -925,6 +1208,7 @@ export default function App() {
     const target = risks.find((r) => r.id === riskId);
     try {
       await updateRiskSemesterEvaluation(riskId, semester, nextEval);
+      let promotedToBoth = false;
       if (semester === 'semester2') {
         if (
           target &&
@@ -933,6 +1217,7 @@ export default function App() {
           hasSemester2Evaluation({ semester2: nextEval })
         ) {
           await updateRiskActiveSemesters(riskId, 'BOTH');
+          promotedToBoth = true;
         }
       }
       if (authUser && target) {
@@ -964,6 +1249,14 @@ export default function App() {
           beforeStatus: prevEval.status,
           afterStatus: nextEval.status,
         });
+        const updatedEvalRisk: RiskItem = {
+          ...target,
+          activeSemesters: promotedToBoth ? 'BOTH' : target.activeSemesters,
+          semester1: semester === 'semester1' ? nextEval : target.semester1,
+          semester2: semester === 'semester2' ? nextEval : target.semester2,
+          updatedAt: new Date().toISOString(),
+        };
+        void triggerAutoGasUpsert(updatedEvalRisk, 'eval', 'AUTO_EVAL_SHEETS');
       }
     } catch (err) {
       showToast(formatFriendlyError(err));
@@ -998,6 +1291,11 @@ export default function App() {
           semester: 'ALL',
           summary: `Memperbarui kontinuitas semester ${target.riskCodeUnit} menjadi ${active}.`,
         });
+        void triggerAutoGasUpsert(
+          { ...target, activeSemesters: active, updatedAt: new Date().toISOString() },
+          'update',
+          'AUTO_CONTINUITY_SHEETS'
+        );
       }
       showToast(
         active === 'BOTH'
@@ -1334,12 +1632,14 @@ export default function App() {
                 <RiskTableView
                   mode="all"
                   yearRisks={yearRisks}
+                  allRisks={scopedAllRisks}
                   units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
                   isReadOnly={isReadOnlyMode}
                   filterPreset={tablePreset}
+                  onSelectYear={setSelectedYear}
                   onSelectUnit={(unit) => {
                     if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unit);
@@ -1358,12 +1658,14 @@ export default function App() {
                 <RiskTableView
                   mode="priority"
                   yearRisks={yearRisks}
+                  allRisks={scopedAllRisks}
                   units={visibleUnitsForUser}
                   selectedYear={selectedYear}
                   selectedUnit={effectiveUnit}
                   user={effectiveAuthUser ?? authUser}
                   isReadOnly={isReadOnlyMode}
                   filterPreset={tablePreset}
+                  onSelectYear={setSelectedYear}
                   onSelectUnit={(unit) => {
                     if ((authUser.role === 'admin_qr' && !isInPreview) || userHasMultipleUnits) {
                       setSelectedUnit(unit);
@@ -1442,6 +1744,7 @@ export default function App() {
                   accounts={accounts}
                   auditLogs={auditLogs}
                   syncConfig={syncConfig}
+                  onSelectYear={setSelectedYear}
                   onOpenAdminModal={() => setAdminDbModalOpen(true)}
                   onToast={showToast}
                 />

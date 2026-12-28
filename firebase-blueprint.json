@@ -548,6 +548,133 @@
         "actorRole",
         "createdAt"
       ]
+    },
+    "SyncConfig": {
+      "title": "SyncConfig",
+      "description": "Google Sheets and Google Drive synchronization endpoint configuration (non-secret URL and IDs only).",
+      "type": "object",
+      "properties": {
+        "gasWebAppUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "spreadsheetId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "syncEnabled": {
+          "type": "boolean"
+        },
+        "dueWarningDays": {
+          "type": "number"
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastSyncStatus": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "syncHistoryCount": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "gasWebAppUrl",
+        "spreadsheetId",
+        "driveFolderId",
+        "syncEnabled",
+        "dueWarningDays",
+        "lastSyncedAt",
+        "lastSyncStatus",
+        "syncHistoryCount",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "RiskTombstone": {
+      "title": "RiskTombstone",
+      "description": "Immutable deletion tombstone preventing deleted Risk Register records from being resurrected during two-way Google Sheets sync.",
+      "type": "object",
+      "properties": {
+        "riskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "year": {
+          "type": "number",
+          "minimum": 2026,
+          "maximum": 2100
+        },
+        "riskCodeMhg": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "riskCodeUnit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ownerPrimary": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "ownerUnitId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "txId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "riskId",
+        "year",
+        "riskCodeMhg",
+        "riskCodeUnit",
+        "ownerPrimary",
+        "ownerUnitId",
+        "txId",
+        "deletedByUid",
+        "deletedByName",
+        "deletedAt"
+      ]
     }
   },
   "firestore": {
@@ -586,6 +713,14 @@
     "/risk_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/RiskAuditLog" },
       "description": "Immutable RBAC-scoped audit history for all Risk Register changes and evaluations."
+    },
+    "/sync_config/{configId}": {
+      "schema": { "$ref": "#/entities/SyncConfig" },
+      "description": "Google Sheets & Drive Web App synchronization endpoint configuration."
+    },
+    "/risk_tombstones/{riskId}": {
+      "schema": { "$ref": "#/entities/RiskTombstone" },
+      "description": "Immutable deletion tombstones keyed by riskId to prevent resurrection during two-way Google Sheets synchronization."
     }
   }
 }

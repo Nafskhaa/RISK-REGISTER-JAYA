@@ -1,5 +1,6 @@
 export type RiskYear = number;
 
+export const LEGACY_MIN_RISK_YEAR = 2026;
 export const MIN_RISK_YEAR = 2027;
 export const MAX_RISK_YEAR = 2100;
 export const MIN_DUE_DATE_ISO = `${MIN_RISK_YEAR}-01-01`;
@@ -38,11 +39,12 @@ export function getAvailableRiskYears(
       set.add(y);
     }
   }
+  // Preserve access to any existing valid historical records (including 2026) already stored in DB/Sheets
   for (const r of risks) {
     if (
       typeof r.year === 'number' &&
       Number.isInteger(r.year) &&
-      r.year >= MIN_RISK_YEAR &&
+      r.year >= LEGACY_MIN_RISK_YEAR &&
       r.year <= MAX_RISK_YEAR
     ) {
       set.add(r.year);
@@ -161,6 +163,19 @@ export type NavigationPage =
   | 'units'
   | 'database-sync'
   | 'guide';
+
+export interface RiskTombstoneRecord {
+  riskId: string;
+  year: RiskYear;
+  riskCodeMhg: string;
+  riskCodeUnit: string;
+  ownerPrimary: string;
+  ownerUnitId: string;
+  txId: string;
+  deletedByUid: string;
+  deletedByName: string;
+  deletedAt: string;
+}
 
 export interface DatabaseSyncConfig {
   gasWebAppUrl: string;
@@ -624,20 +639,38 @@ export function expandUnitNameVariants(names: string[]): string[] {
   return Array.from(out);
 }
 
+export const OWNER_ADDITIONAL_ALL_DEPARTMENTS = 'All Departemen';
+
+const ALL_DEPARTMENTS_ALIASES = new Set([
+  'all departemen',
+  'all department',
+  'all departments',
+  'all unit',
+  'all units',
+  'semua departemen',
+  'semua unit',
+]);
+
 /**
  * Memisahkan daftar Risk Owner Tambahan menjadi nama unit saja (tanpa akhiran PIC lama).
+ * Mendukung status khusus "Tidak Berlaku" dan "All Departemen".
  * Tidak mengubah data asli di database; digunakan untuk tampilan, form, pencarian, dan ekspor.
  */
 export function parseOwnerAdditionalUnits(raw?: string | null): {
   notApplicable: boolean;
+  allDepartments: boolean;
   units: string[];
 } {
   const cleaned = (raw ?? '').trim();
   if (!cleaned) {
-    return { notApplicable: false, units: [] };
+    return { notApplicable: false, allDepartments: false, units: [] };
   }
-  if (cleaned.toLowerCase() === 'tidak berlaku') {
-    return { notApplicable: true, units: [] };
+  const lower = cleaned.toLowerCase();
+  if (lower === 'tidak berlaku') {
+    return { notApplicable: true, allDepartments: false, units: [] };
+  }
+  if (ALL_DEPARTMENTS_ALIASES.has(lower)) {
+    return { notApplicable: false, allDepartments: true, units: [] };
   }
   const delimiter = cleaned.includes(';') ? ';' : ',';
   const seen = new Set<string>();
@@ -649,6 +682,9 @@ export function parseOwnerAdditionalUnits(raw?: string | null): {
     // Strip legacy " — PIC Name" / " – PIC Name" / " - PIC Name" suffix if present
     const unitOnly = trimmed.split(/\s+[—–-]\s+/)[0].trim();
     if (!unitOnly) continue;
+    if (ALL_DEPARTMENTS_ALIASES.has(unitOnly.toLowerCase())) {
+      return { notApplicable: false, allDepartments: true, units: [] };
+    }
     const canonical = getCanonicalUnitName(unitOnly);
     const key = normalizeUnitNameKey(canonical);
     if (seen.has(key)) continue;
@@ -656,7 +692,7 @@ export function parseOwnerAdditionalUnits(raw?: string | null): {
     units.push(canonical);
   }
 
-  return { notApplicable: false, units };
+  return { notApplicable: false, allDepartments: false, units };
 }
 
 /**
@@ -665,6 +701,7 @@ export function parseOwnerAdditionalUnits(raw?: string | null): {
 export function formatOwnerAdditionalUnitsOnly(raw?: string | null): string {
   const parsed = parseOwnerAdditionalUnits(raw);
   if (parsed.notApplicable) return 'Tidak Berlaku';
+  if (parsed.allDepartments) return OWNER_ADDITIONAL_ALL_DEPARTMENTS;
   return parsed.units.join('; ');
 }
 

@@ -626,6 +626,27 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidRiskTombstone(data) {
+      return data.keys().hasAll([
+          'riskId', 'year', 'riskCodeMhg', 'riskCodeUnit', 'ownerPrimary',
+          'ownerUnitId', 'txId', 'deletedByUid', 'deletedByName', 'deletedAt'
+        ])
+        && data.keys().hasOnly([
+          'riskId', 'year', 'riskCodeMhg', 'riskCodeUnit', 'ownerPrimary',
+          'ownerUnitId', 'txId', 'deletedByUid', 'deletedByName', 'deletedAt'
+        ])
+        && data.riskId is string && data.riskId.size() >= 1 && data.riskId.size() <= 128 && data.riskId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.year is int && data.year >= 2026 && data.year <= 2100
+        && data.riskCodeMhg is string && data.riskCodeMhg.size() >= 1 && data.riskCodeMhg.size() <= 40
+        && data.riskCodeUnit is string && data.riskCodeUnit.size() >= 1 && data.riskCodeUnit.size() <= 40
+        && data.ownerPrimary is string && data.ownerPrimary.size() >= 2 && data.ownerPrimary.size() <= 80
+        && data.ownerUnitId is string && data.ownerUnitId.size() <= 64
+        && data.txId is string && data.txId.size() >= 1 && data.txId.size() <= 128 && data.txId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.deletedByUid is string && data.deletedByUid.size() >= 1 && data.deletedByUid.size() <= 128 && data.deletedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.deletedByName is string && data.deletedByName.size() >= 1 && data.deletedByName.size() <= 120
+        && data.deletedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection 1: /users/{userId} (PII-isolated RBAC profiles)
     // =========================================================================
@@ -905,7 +926,7 @@ service cloud.firestore {
     // Collection 8: /sync_config/{configId} (Admin QR Google Sheets / GAS Sync)
     // =========================================================================
     match /sync_config/{configId} {
-      allow get: if isSignedIn() && isValidId(configId) && isAdminQr();
+      allow get: if isSignedIn() && isValidId(configId) && (isAdminQr() || isUnitMember());
       allow list: if isAdminQr();
       allow create: if isSignedIn()
         && isValidId(configId)
@@ -963,6 +984,30 @@ service cloud.firestore {
         );
       allow update: if false;
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // Collection 11: /risk_tombstones/{riskId} (Anti-Resurrection Delete Guard)
+    // =========================================================================
+    match /risk_tombstones/{riskId} {
+      allow get: if isSignedIn() && isValidId(riskId) && (
+        isAdminQr() ||
+        canUnitReadRisk(existing().ownerPrimary, existing().ownerUnitId)
+      );
+      allow list: if isSignedIn() && (
+        isAdminQr() ||
+        canAccessUnitName(resource.data.ownerPrimary) ||
+        canAccessUnitId(resource.data.ownerUnitId)
+      );
+      allow create: if isSignedIn()
+        && isValidId(riskId)
+        && isValidRiskTombstone(incoming())
+        && incoming().riskId == riskId
+        && incoming().deletedByUid == request.auth.uid
+        && incoming().deletedAt == request.time
+        && canActorWriteRisk(incoming().ownerPrimary, incoming().ownerUnitId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(riskId) && isAdminQr();
     }
   }
 }

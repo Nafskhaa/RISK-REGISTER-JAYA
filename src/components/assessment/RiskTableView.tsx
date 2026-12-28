@@ -46,10 +46,12 @@ import { exportRisksToPdf } from '../../utils/exportPdf';
 interface RiskTableViewProps {
   mode: 'all' | 'priority';
   yearRisks: RiskItem[];
+  allRisks?: RiskItem[];
   units: HospitalUnit[];
   selectedYear: RiskYear;
   selectedUnit: string;
   user: AuthUser;
+  onSelectYear?: (year: RiskYear) => void;
   onSelectUnit: (unit: string) => void;
   onAddRisk: (defaultPriority: boolean) => void;
   onViewDetail: (risk: RiskItem) => void;
@@ -69,10 +71,12 @@ interface RiskTableViewProps {
 export const RiskTableView: React.FC<RiskTableViewProps> = ({
   mode,
   yearRisks,
+  allRisks = [],
   units,
   selectedYear,
   selectedUnit,
   user,
+  onSelectYear,
   onSelectUnit,
   onAddRisk,
   onViewDetail,
@@ -1077,6 +1081,35 @@ export const RiskTableView: React.FC<RiskTableViewProps> = ({
                         ? 'Ubah filter periode atau kata kunci pencarian.'
                         : 'Ubah filter periode/pencarian atau tambahkan risiko baru.'}
                     </p>
+                    {yearRisks.length === 0 &&
+                      onSelectYear &&
+                      allRisks.length > 0 &&
+                      (() => {
+                        const countsByYear = new Map<number, number>();
+                        for (const r of allRisks) {
+                          if (r.year === selectedYear) continue;
+                          if (mode === 'priority' && !r.isPriority) continue;
+                          if (selectedUnit !== 'ALL' && !isSameUnitName(r.ownerPrimary, selectedUnit)) continue;
+                          countsByYear.set(r.year, (countsByYear.get(r.year) ?? 0) + 1);
+                        }
+                        const otherYears = Array.from(countsByYear.entries()).sort((a, b) => a[0] - b[0]);
+                        if (otherYears.length === 0) return null;
+                        return (
+                          <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600">
+                            <span>Data tersedia di periode lain:</span>
+                            {otherYears.map(([yr, cnt]) => (
+                              <button
+                                key={yr}
+                                type="button"
+                                onClick={() => onSelectYear(yr)}
+                                className="rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 px-2.5 py-1 text-xs font-bold text-[#00529B] transition-colors"
+                              >
+                                Tahun {yr} ({cnt} risiko)
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     {!isReadOnly && (
                       <button
                         type="button"
