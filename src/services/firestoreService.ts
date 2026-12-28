@@ -352,8 +352,8 @@ export async function changeOwnPassword(
   if (!currentPassword) {
     throw new Error('Masukkan kata sandi saat ini terlebih dahulu.');
   }
-  if (newPassword.length < 6) {
-    throw new Error('Kata sandi baru minimal 6 karakter.');
+  if (newPassword.length < 12) {
+    throw new Error('Kata sandi baru minimal 12 karakter.');
   }
   const usesPasswordProvider = currentUser.providerData.some(
     (p) => p.providerId === 'password'
@@ -1331,8 +1331,8 @@ export async function createManagedAccount(
   if (cleanUsername.length < 3) {
     throw new Error('Email / username minimal 3 karakter.');
   }
-  if (password.length < 6) {
-    throw new Error('Password minimal 6 karakter.');
+  if (password.length < 12) {
+    throw new Error('Password minimal 12 karakter.');
   }
   if (input.role === 'unit' && !input.unit) {
     throw new Error('Pilih minimal 1 unit kerja pada daftar unit.');
@@ -1886,8 +1886,8 @@ export async function provisionTrialAccountsBatch(
 
   const passwordMode: TrialPasswordMode = options.passwordMode ?? 'random';
   const passwordPrefix = (options.passwordPrefix ?? '').trim();
-  if (passwordMode === 'pattern' && passwordPrefix.length < 4) {
-    throw new Error('Prefiks pola password minimal 4 karakter (total password minimal 6 karakter).');
+  if (passwordMode === 'pattern' && passwordPrefix.length < 10) {
+    throw new Error('Prefiks pola password minimal 10 karakter (total password minimal 12 karakter). Mode random lebih disarankan.');
   }
 
   const occupiedUnitIds = new Set(
@@ -1947,7 +1947,7 @@ export async function provisionTrialAccountsBatch(
       oneTimePassword = `${passwordPrefix}${numStr}`;
     } else if (passwordMode === 'custom_map') {
       const mapped = options.customPasswordMap?.[username]?.trim() ?? '';
-      if (mapped.length < 6) {
+      if (mapped.length < 12) {
         results.push({
           order: i + 1,
           label,
@@ -1959,7 +1959,7 @@ export async function provisionTrialAccountsBatch(
           oneTimePassword: '',
           uid: '',
           status: 'error',
-          message: `Password kustom untuk ${username} belum diisi atau kurang dari 6 karakter.`,
+          message: `Password kustom untuk ${username} belum diisi atau kurang dari 12 karakter.`,
         });
         continue;
       }
@@ -3230,6 +3230,7 @@ export function subscribeSyncConfig(
       const d = snap.data() as Record<string, unknown>;
       onData({
         gasWebAppUrl: String(d.gasWebAppUrl ?? ''),
+        syncSecret: String(d.syncSecret ?? ''),
         spreadsheetId: String(d.spreadsheetId ?? ''),
         driveFolderId: String(d.driveFolderId ?? ''),
         syncEnabled: Boolean(d.syncEnabled),
@@ -3271,6 +3272,7 @@ export async function saveSyncConfig(
   try {
     await setDoc(doc(db, 'sync_config', 'default'), {
       gasWebAppUrl: cleanUrl,
+      syncSecret: String(config.syncSecret ?? '').trim().slice(0, 128),
       spreadsheetId: config.spreadsheetId.trim().slice(0, 160),
       driveFolderId: config.driveFolderId.trim().slice(0, 160),
       syncEnabled: Boolean(config.syncEnabled),

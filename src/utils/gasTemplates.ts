@@ -666,6 +666,7 @@ export function buildSyncPayload(
     }).format(new Date()),
     actor: actorName,
     spreadsheetId: config.spreadsheetId || '',
+    syncSecret: config.syncSecret || '',
     driveFolderId: config.driveFolderId || '',
     driveSubfolders: [...DRIVE_ARCHIVE_SUBFOLDERS],
     targetRiskId: options.targetRiskId || options.targetRisk?.id || '',
@@ -724,6 +725,11 @@ export function generateGasCodeGs(config: DatabaseSyncConfig): string {
  * 2. Ganti seluruh isi Code.gs dengan kode ini, lalu Simpan (Ctrl+S).
  * 3. Klik Deploy -> Manage deployments -> ikon Edit (pensil) -> Version: New version -> Deploy.
  *    (Atau New deployment -> Web app -> Execute as: Me, Who has access: Anyone).
+ * 4. KEAMANAN (wajib): Project Settings -> Script Properties -> tambah SYNC_SECRET
+ *    dengan nilai acak panjang (>= 32 karakter), lalu isi nilai yang sama di
+ *    aplikasi (Database Sync -> Sync Secret). Tanpa ini, siapa pun yang tahu URL
+ *    Web App dapat membaca/mengubah data Sheets. Setelah SYNC_SECRET diisi,
+ *    request tanpa secret yang cocok ditolak.
  */
 
 const CONFIG = {
@@ -852,9 +858,19 @@ function setupRiskRegisterDatabase() {
   };
 }
 
+function isAuthorized_(provided) {
+  var expected = PropertiesService.getScriptProperties().getProperty('SYNC_SECRET');
+  if (!expected) return true; // legacy deployment: set SYNC_SECRET to enforce
+  return !!provided && String(provided) === String(expected);
+}
+
 function doGet(e) {
   const action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action).toLowerCase() : '';
   const overrideSheetId = (e && e.parameter && e.parameter.spreadsheetId) ? String(e.parameter.spreadsheetId) : '';
+
+  if ((action === 'ping' || action === 'pull') && !isAuthorized_(e && e.parameter && e.parameter.syncSecret)) {
+    return jsonResponse_({ ok: false, error: 'Unauthorized' });
+  }
 
   if (action === 'ping') {
     const ss = getOrCreateSpreadsheet_(overrideSheetId);
@@ -865,8 +881,6 @@ function doGet(e) {
       version: CONFIG.VERSION,
       service: 'Risk Register MHKN GAS Backend v3.0 (Two-Way Sync)',
       spreadsheetId: ss.getId(),
-      spreadsheetName: ss.getName(),
-      spreadsheetUrl: ss.getUrl(),
       riskCount: Math.max(0, risksSheet.getLastRow() - 1),
       unitCount: Math.max(0, unitsSheet.getLastRow() - 1),
       deletedCount: getDeletedRiskIds_().length,
@@ -889,6 +903,9 @@ function doPost(e) {
     lock.waitLock(25000);
     const rawBody = e && e.postData && e.postData.contents ? e.postData.contents : '{}';
     const payload = JSON.parse(rawBody);
+    if (!isAuthorized_(payload.syncSecret)) {
+      return jsonResponse_({ ok: false, error: 'Unauthorized' });
+    }
     const action = String(payload.action || 'sync').toLowerCase();
     const txId = String(payload.txId || '').trim();
 

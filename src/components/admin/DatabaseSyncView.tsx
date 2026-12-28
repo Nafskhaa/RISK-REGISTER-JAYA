@@ -91,6 +91,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
 
   // Form inputs bound to Firestore syncConfig
   const [gasUrl, setGasUrl] = useState(syncConfig.gasWebAppUrl);
+  const [syncSecret, setSyncSecret] = useState(syncConfig.syncSecret);
   const [driveFolderId, setDriveFolderId] = useState(syncConfig.driveFolderId);
   const [spreadsheetId, setSpreadsheetId] = useState(syncConfig.spreadsheetId);
   const [syncReady, setSyncReady] = useState(syncConfig.syncEnabled);
@@ -131,6 +132,7 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
 
   useEffect(() => {
     setGasUrl(syncConfig.gasWebAppUrl);
+    setSyncSecret(syncConfig.syncSecret);
     setDriveFolderId(syncConfig.driveFolderId);
     setSpreadsheetId(syncConfig.spreadsheetId);
     setSyncReady(syncConfig.syncEnabled);
@@ -143,11 +145,12 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
     () => ({
       ...syncConfig,
       gasWebAppUrl: gasUrl.trim(),
+      syncSecret: syncSecret.trim(),
       driveFolderId: driveFolderId.trim(),
       spreadsheetId: spreadsheetId.trim(),
       syncEnabled: syncReady,
     }),
-    [syncConfig, gasUrl, driveFolderId, spreadsheetId, syncReady]
+    [syncConfig, gasUrl, syncSecret, driveFolderId, spreadsheetId, syncReady]
   );
 
   const codeGsContent = useMemo(() => generateGasCodeGs(draftConfig), [draftConfig]);
@@ -198,7 +201,10 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
     const start = performance.now();
     try {
       const sep = trimmedUrl.includes('?') ? '&' : '?';
-      const resp = await fetch(`${trimmedUrl}${sep}action=ping`, {
+      const secretParam = syncSecret.trim()
+        ? `&syncSecret=${encodeURIComponent(syncSecret.trim())}`
+        : '';
+      const resp = await fetch(`${trimmedUrl}${sep}action=ping${secretParam}`, {
         method: 'GET',
         redirect: 'follow',
       });
@@ -607,6 +613,34 @@ export const DatabaseSyncView: React.FC<DatabaseSyncViewProps> = ({
                 placeholder="https://script.google.com/macros/s/AKfycb.../exec"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-4 py-2.5 font-mono text-xs text-slate-800 focus:bg-white focus:border-[#00529B] focus:outline-none"
               />
+            </div>
+
+            {/* Sync Secret Field */}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="gas-sync-secret"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Sync Secret{' '}
+                <span className="font-normal text-slate-400">
+                  (harus sama dengan Script Property SYNC_SECRET di Apps Script)
+                </span>
+              </label>
+              <input
+                id="gas-sync-secret"
+                type="password"
+                autoComplete="off"
+                value={syncSecret}
+                onChange={(e) => setSyncSecret(e.target.value)}
+                placeholder="Nilai acak panjang, minimal 32 karakter"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-4 py-2.5 font-mono text-xs text-slate-800 focus:bg-white focus:border-[#00529B] focus:outline-none"
+              />
+              <p className="text-[11px] text-amber-700">
+                Tanpa secret ini, siapa pun yang tahu URL Web App dapat membaca dan
+                mengubah data Google Sheets. Isi secret yang sama di Apps Script
+                (Project Settings → Script Properties → SYNC_SECRET), lalu deploy
+                ulang Code.gs versi terbaru.
+              </p>
             </div>
 
             {/* Optional Folder ID + Spreadsheet ID + Save */}

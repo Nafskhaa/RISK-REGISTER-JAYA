@@ -40,8 +40,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
     setError(null);
     setDone(false);
 
-    if (newPassword.length < 6) {
-      setError('Kata sandi baru minimal 6 karakter.');
+    if (newPassword.length < 12) {
+      setError('Kata sandi baru minimal 12 karakter.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -143,7 +143,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
-                minLength={6}
+                minLength={12}
                 placeholder="Masukkan kata sandi baru"
                 className="w-full rounded-xl border border-slate-300 px-3 pr-10 py-2 text-xs text-slate-800 focus:border-[#00529B] focus:outline-none"
               />
@@ -166,7 +166,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
-              minLength={6}
+              minLength={12}
               placeholder="Konfirmasi kata sandi baru"
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-800 focus:border-[#00529B] focus:outline-none"
             />
