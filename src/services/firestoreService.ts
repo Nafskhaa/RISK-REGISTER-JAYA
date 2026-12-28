@@ -3268,11 +3268,14 @@ export async function saveSyncConfig(
     );
   }
   const cleanDays = Math.min(365, Math.max(1, Math.round(Number(config.dueWarningDays) || 90)));
+  const cleanSecret = String(config.syncSecret ?? '').trim().slice(0, 128);
 
   try {
     await setDoc(doc(db, 'sync_config', 'default'), {
       gasWebAppUrl: cleanUrl,
-      syncSecret: String(config.syncSecret ?? '').trim().slice(0, 128),
+      // Omit an empty secret so saving still works before the updated
+      // Firestore Rules (which allow syncSecret) are deployed.
+      ...(cleanSecret ? { syncSecret: cleanSecret } : {}),
       spreadsheetId: config.spreadsheetId.trim().slice(0, 160),
       driveFolderId: config.driveFolderId.trim().slice(0, 160),
       syncEnabled: Boolean(config.syncEnabled),
