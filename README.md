@@ -4,7 +4,7 @@ Sistem Manajemen Risiko Terintegrasi untuk Departemen Quality & Risk (QR):
 pencatatan risiko, penilaian Inherent & Residual, evaluasi semester, dan
 pelaporan terstandar mulai periode 2027.
 
-- Production: https://risk-register-jaya.vercel.app/
+- Production: https://risk-register-mhkn.vercel.app/
 - Stack: React 19 + Vite + TypeScript + Tailwind, Firebase Auth/Firestore,
   sinkronisasi dua arah Google Sheets via Google Apps Script, deploy Vercel.
 
