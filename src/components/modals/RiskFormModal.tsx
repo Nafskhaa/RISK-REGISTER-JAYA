@@ -1440,134 +1440,27 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
             </div>
           )}
 
-          {/* Residual Semester 1 & Semester 2 Evaluation Panels (Edit S1-origin risks) */}
+          {/* Single risk evaluation panel for Semester 1 risks (updated in Semester 2) */}
           {isEdit && !isS2Origin && (
             <div className="space-y-3">
-              {/* Semester 1 Residual Evaluation */}
-              <div className="rounded-xl bg-sky-50/70 border border-sky-200 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#00529B]">
-                    <span>Evaluasi Residual Semester 1</span>
-                    {isSem1Locked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
-                  </div>
-                  <span className="text-[11px] font-medium text-sky-700">
-                    {isSem1Locked
-                      ? 'Terkunci (Status Closed)'
-                      : 'Terpisah dari skor Inherent Awal & Semester 2'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Severity Sem 1
-                    </label>
-                    <select
-                      value={sem1Severity}
-                      disabled={isSem1Locked}
-                      onChange={(e) => handleSem1ScoreChange(e.target.value, sem1Likelihood)}
-                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none ${
-                        sem1Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-sky-200'
-                      }`}
-                    >
-                      <option value="">Belum diisi</option>
-                      {[1, 2, 3, 4, 5].map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Likelihood Sem 1
-                    </label>
-                    <select
-                      value={sem1Likelihood}
-                      disabled={isSem1Locked}
-                      onChange={(e) => handleSem1ScoreChange(sem1Severity, e.target.value)}
-                      className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none ${
-                        sem1Partial ? 'border-amber-400 ring-1 ring-amber-300' : 'border-sky-200'
-                      }`}
-                    >
-                      <option value="">Belum diisi</option>
-                      {[1, 2, 3, 4, 5].map((n) => (
-                        <option key={n} value={n}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Status Sem 1
-                    </label>
-                    <select
-                      value={sem1Status}
-                      disabled={isSem1Locked}
-                      onChange={(e) => setSem1Status(e.target.value as EvaluationStatus)}
-                      className="w-full rounded-xl border border-sky-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none"
-                    >
-                      <option value="Belum Dievaluasi">Belum Dievaluasi</option>
-                      <option value="On Progress">On Progress</option>
-                      <option value="Not Yet">Not Yet</option>
-                      <option value="Done">Done</option>
-                      <option value="Closed">Closed</option>
-                    </select>
-                  </div>
-
-                  <div className="rounded-xl bg-white border border-sky-200 px-3 py-1.5 flex items-center justify-between min-h-[36px]">
-                    <span className="font-mono text-sm font-bold text-slate-800 tabular-nums">
-                      {sem1Score ?? '—'}
-                    </span>
-                    {sem1Grading ? (
-                      <GradingBadge grading={sem1Grading} />
-                    ) : (
-                      <span className="text-[10px] text-slate-400">Residual</span>
-                    )}
-                  </div>
-                </div>
-
-                {fieldErrors.sem1 && (
-                  <p className="text-[11px] font-medium text-red-600">{fieldErrors.sem1}</p>
-                )}
-
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Catatan Evaluasi Semester 1
-                  </label>
-                  <input
-                    type="text"
-                    value={sem1Notes}
-                    disabled={isSem1Locked}
-                    onChange={(e) => setSem1Notes(e.target.value)}
-                    maxLength={500}
-                    placeholder="Opsional: catatan evaluasi pengendalian Semester 1..."
-                    className="w-full rounded-xl border border-sky-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#00529B] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Semester 2 Residual Evaluation */}
+              {/* Risk Evaluation (Semester 2 update) */}
               <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-[#00864C]">
-                    <span>Evaluasi Residual Semester 2</span>
+                    <span>Evaluasi Risiko</span>
                     {isSem2Locked && <Lock className="h-3.5 w-3.5 text-slate-500" />}
                   </div>
                   <span className="text-[11px] font-medium text-emerald-700">
                     {isSem2Locked
                       ? 'Terkunci (Status Closed)'
-                      : 'Menyimpan skor Sem 2 otomatis menampilkan risiko ini di filter Semester 2 tanpa mengubah histori Sem 1'}
+                      : 'Satu panel evaluasi untuk risiko Semester 1, diupdate pada Semester 2'}
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Severity Sem 2
+                      Severity
                     </label>
                     <select
                       value={sem2Severity}
@@ -1588,7 +1481,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Likelihood Sem 2
+                      Likelihood
                     </label>
                     <select
                       value={sem2Likelihood}
@@ -1609,7 +1502,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                      Status Sem 2
+                      Status
                     </label>
                     <select
                       value={sem2Status}
@@ -1643,7 +1536,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Catatan Evaluasi Semester 2
+                    Catatan Evaluasi
                   </label>
                   <input
                     type="text"
@@ -1651,7 +1544,7 @@ export const RiskFormModal: React.FC<RiskFormModalProps> = ({
                     disabled={isSem2Locked}
                     onChange={(e) => setSem2Notes(e.target.value)}
                     maxLength={500}
-                    placeholder="Opsional: catatan evaluasi ulang Semester 2..."
+                    placeholder="Opsional: catatan evaluasi risiko..."
                     className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500 focus:border-[#009E60] focus:outline-none"
                   />
                 </div>
